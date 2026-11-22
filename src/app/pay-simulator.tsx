@@ -23,11 +23,13 @@ export default function PaySimulator({revision=0}:{revision?:number}){
  const [engagement,setEngagement]=useState(true);
  const [autonomie,setAutonomie]=useState(true);
  const [extra,setExtra]=useState(0);
- const [primeDefaults,setPrimeDefaults]=useState({engagementRate:3.5,autonomieRate:4,asctMonthly:54.67,afeMonthly:113.63,familialMonthly:116.56});
+ const [primeDefaults,setPrimeDefaults]=useState({engagementRate:3.5,autonomieRate:4,asctMonthly:54.67,afeMonthly:113.63,familialMonthly:116.56,bonusCollectifDteamAnnual:800,primePerformanceUlmAnnual:300});
  const [primeValues,setPrimeValues]=useState({engagementRate:3.5,autonomieRate:4,asctMonthly:54.67,afeMonthly:113.63,familialMonthly:116.56});
  const [asct,setAsct]=useState(false);
  const [afe,setAfe]=useState(false);
  const [familial,setFamilial]=useState(false);
+ const [bonusCollectifDteam,setBonusCollectifDteam]=useState(false);
+ const [primePerformanceUlm,setPrimePerformanceUlm]=useState(false);
  useEffect(()=>{const c=new AbortController();fetch('/api/prime-settings',{signal:c.signal,cache:'no-store'}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error||'Paramètres des primes indisponibles');setPrimeDefaults(d.settings);setPrimeValues(d.settings);}).catch(e=>{if(e.name!=='AbortError')setError(e.message);});return()=>c.abort();},[revision]);
  useEffect(()=>{const c=new AbortController();fetch('/api/payroll',{signal:c.signal,cache:'no-store'}).then(async r=>{if(!r.ok)throw Error('Références salariales indisponibles ('+r.status+').');return r.json();}).then(d=>setRefs(d.references||[])).catch(e=>{if(e.name!=='AbortError')setError(e.message);});return()=>c.abort();},[revision]);
  const grids=useMemo(()=>refs.filter(r=>r.kind==='grid'&&r.status==='validated').sort((a,b)=>b.date.localeCompare(a.date)),[refs]);
@@ -51,9 +53,11 @@ export default function PaySimulator({revision=0}:{revision?:number}){
  const asctAnnual=asct?Math.round(primeValues.asctMonthly*100)*12:0;
  const afeAnnual=afe?Math.round(primeValues.afeMonthly*100)*12:0;
  const familialAnnual=familial?Math.round(primeValues.familialMonthly*100)*12:0;
+ const bonusCollectifDteamAnnual=bonusCollectifDteam?Math.round(primeValues.bonusCollectifDteamAnnual*100):0;
+ const primePerformanceUlmAnnual=primePerformanceUlm?Math.round(primeValues.primePerformanceUlmAnnual*100):0;
  const engagementAnnual=engagementMonthly*12;
  const autonomieAnnual=autonomieMonthly*12;
- const annualBonus=rpcAnnual+pvpaAnnual+engagementAnnual+autonomieAnnual+asctAnnual+afeAnnual+familialAnnual+Math.round(extra*100);
+ const annualBonus=rpcAnnual+pvpaAnnual+engagementAnnual+autonomieAnnual+asctAnnual+afeAnnual+familialAnnual+bonusCollectifDteamAnnual+primePerformanceUlmAnnual+Math.round(extra*100);
  const annualGross=base===null?null:base*months+annualBonus;
  // Les scenarios "sans primes" excluent RPC/RPEM, PVPA, engagement, autonomie et autres primes.
  // Les chiffres mensuels "avec primes" sont des moyennes annuelles sur 12 mois.
@@ -84,7 +88,11 @@ export default function PaySimulator({revision=0}:{revision?:number}){
    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(200px,1fr))',gap:12}}>
     {(['asct','afe','familial'] as const).map(key=>{const field=key==='asct'?'asctMonthly':key==='afe'?'afeMonthly':'familialMonthly';const selected=key==='asct'?asct:key==='afe'?afe:familial;const setSelected=key==='asct'?setAsct:key==='afe'?setAfe:setFamilial;return <div className="panel" key={key} style={{padding:12,display:'grid',gap:8}}><label><input type="checkbox" checked={selected} onChange={e=>setSelected(e.target.checked)}/> {key==='asct'?'ASCT':key==='afe'?'AFE':'Sursalaire familial'}</label><label style={{display:'grid',gap:5}}>Montant mensuel (€)<input type="number" min={0} max={100000} step={0.01} value={primeValues[field]} onChange={e=>setPrimeValues(v=>({...v,[field]:Math.min(100000,Math.max(0,numeric(e.target.value)))}))}/></label><small>Valeur par défaut : {primeDefaults[field].toLocaleString('fr-FR',{minimumFractionDigits:2})} € · 12 mois</small></div>;})}
    </div>
-</div>
+   <div style={{display:'grid',gap:12,marginTop:18}}><h3>Primes complémentaires annuelles</h3><p className="muted">Ces deux primes sont désactivées par défaut. Chaque montant est versé une seule fois par an dans la simulation, sans multiplication par 12 ou 13.</p>
+    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(200px,1fr))',gap:12}}>
+     {([{key:'bonusCollectifDteamAnnual',title:'Bonus collectif DTEAM',selected:bonusCollectifDteam,select:setBonusCollectifDteam},{key:'primePerformanceUlmAnnual',title:'Prime de performance ULM',selected:primePerformanceUlm,select:setPrimePerformanceUlm}] as const).map(p=><div className="panel" key={p.key} style={{padding:12,display:'grid',gap:8}}><label><input type="checkbox" checked={p.selected} onChange={e=>p.select(e.target.checked)}/> {p.title}</label><label style={{display:'grid',gap:5}}>Montant annuel (€)<input type="number" min={0} max={100000} step={0.01} value={primeValues[p.key]} onChange={e=>setPrimeValues(v=>({...v,[p.key]:Math.min(100000,Math.max(0,numeric(e.target.value)))}))}/></label><small>Valeur par défaut : {primeDefaults[p.key].toLocaleString('fr-FR',{minimumFractionDigits:2})} € · 1 fois par an</small></div>)}
+    </div>
+   </div>
   </div>
   {base===null?<p role="status">Aucun montant disponible pour cette combinaison de grille, majoration, NR et échelon. Sélectionnez une valeur présente dans les références validées.</p>:<>
    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(260px,1fr))',gap:16}}>
@@ -114,7 +122,7 @@ export default function PaySimulator({revision=0}:{revision?:number}){
     </div>
    </div>
    <p className="muted">Les montants mensuels avec primes sont des moyennes sur 12 mois. Les montants sans primes excluent toutes les primes sélectionnables et les autres primes annuelles ; l'annualisation du salaire de base reste réglable. Le PAS et les cotisations estimées s'appliquent aux deux scénarios.</p>
-   <div className="panel"><h3>Détail annuel</h3><p>Base : {euros(base)} × {months} mensualités = {euros(base*months)}. RPC/RPEM : {euros(rpcAnnual)} ; PVPA : {euros(pvpaAnnual)} ; engagement : {euros(engagementAnnual)} ; autonomie : {euros(autonomieAnnual)} ; ASCT : {euros(asctAnnual)} ; AFE : {euros(afeAnnual)} ; sursalaire familial : {euros(familialAnnual)} ; autres primes : {euros(Math.round(extra*100))}.</p><p>Frais professionnels et remboursements : <strong>0 € inclus</strong> dans le brut ou le net simulé. PAS sélectionné : <strong>{tax.toLocaleString('fr-FR')} %</strong>. Le taux s'applique ici au net estimé avant impôt à titre simplifié ; le net fiscal exact peut différer.</p><p>Sources : {grid?.name} ({grid?.date}) ; {bonus?.name||'aucune grille de primes'} ({bonus?.date||'sans date'}). La PVPA et la RPC/RPEM proviennent de la même référence annuelle validée. Pour les GF 12 à 19, les primes fixes engagement/autonomie sont calculées selon les taux personnalisables sur le brut mensuel de base, puis versées sur 12 mois indépendamment de l'annualisation sélectionnée. ASCT, AFE et sursalaire familial sont des primes facultatives sur 12 mois, réservées à cette simulation. Leur calcul ne dépend d'aucune grille de primes annuelle.</p><p><strong>Important :</strong> le net est une estimation calculée à partir de taux modifiables, sans prise en compte détaillée des cotisations, plafonds, avantages, absences ou de la situation fiscale individuelle. Le net après impôt applique un taux simplifié au net estimé et ne remplace pas le calcul réglementaire du prélèvement à la source. Les primes peuvent être versées à des dates différentes de la moyenne affichée.</p></div>
+   <div className="panel"><h3>Détail annuel</h3><p>Base : {euros(base)} × {months} mensualités = {euros(base*months)}. RPC/RPEM : {euros(rpcAnnual)} ; PVPA : {euros(pvpaAnnual)} ; engagement : {euros(engagementAnnual)} ; autonomie : {euros(autonomieAnnual)} ; ASCT : {euros(asctAnnual)} ; AFE : {euros(afeAnnual)} ; sursalaire familial : {euros(familialAnnual)} ; bonus collectif DTEAM : {euros(bonusCollectifDteamAnnual)} ; prime de performance ULM : {euros(primePerformanceUlmAnnual)} ; autres primes : {euros(Math.round(extra*100))}.</p><p>Frais professionnels et remboursements : <strong>0 € inclus</strong> dans le brut ou le net simulé. PAS sélectionné : <strong>{tax.toLocaleString('fr-FR')} %</strong>. Le taux s'applique ici au net estimé avant impôt à titre simplifié ; le net fiscal exact peut différer.</p><p>Sources : {grid?.name} ({grid?.date}) ; {bonus?.name||'aucune grille de primes'} ({bonus?.date||'sans date'}). La PVPA et la RPC/RPEM proviennent de la même référence annuelle validée. Pour les GF 12 à 19, les primes fixes engagement/autonomie sont calculées selon les taux personnalisables sur le brut mensuel de base, puis versées sur 12 mois indépendamment de l'annualisation sélectionnée. ASCT, AFE et sursalaire familial sont des primes facultatives sur 12 mois, réservées à cette simulation. Leur calcul ne dépend d'aucune grille de primes annuelle. Le bonus collectif DTEAM et la prime de performance ULM sont des primes annuelles facultatives, appliquées une fois par an dans ce simulateur uniquement, sans impact sur les fiches individuelles ni sur la masse salariale.</p><p><strong>Important :</strong> le net est une estimation calculée à partir de taux modifiables, sans prise en compte détaillée des cotisations, plafonds, avantages, absences ou de la situation fiscale individuelle. Le net après impôt applique un taux simplifié au net estimé et ne remplace pas le calcul réglementaire du prélèvement à la source. Les primes peuvent être versées à des dates différentes de la moyenne affichée.</p></div>
   </>}
  </section>;
 }
