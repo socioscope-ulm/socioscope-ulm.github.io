@@ -33,3 +33,11 @@ export function setCspCandidateOutcome(events:CspEvent[],id:string,nonRetained:b
   throw Object.assign(Error('Choisir une candidature non validée et sans classement automatique.'),{status:409});
  return events.map(e=>e.id===id?{...e,selected:true,nonRetained}:e);
 }
+
+// Disabling a draft must not validate it when it is restored.
+export function cspDisabledStatus(status:string):string|null{
+ return status==='review'||status==='validated'?'disabled:'+status:null;
+}
+export function cspCanPurge(status:string):boolean{
+ return status==='disabled:review'||status==='disabled:validated';
+}

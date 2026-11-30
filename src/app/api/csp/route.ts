@@ -8,7 +8,7 @@ import {cspDocumentLabel} from '../../../lib/csp-document-label';
 import {correctionEvents,planCspCorrection} from '../../../lib/csp-correction';
 import {acknowledgeCspDecisions} from '../../../lib/csp-acknowledgement';
 import {prepareCspDocuments,addCrCandidates} from '../../../lib/csp-candidates';
-import {activeCspEvents,cspProgress,preserveApproved,restoreExcludedCsp,setCspCandidateOutcome} from '../../../lib/csp-validation';
+import {activeCspEvents,cspProgress,preserveApproved,restoreExcludedCsp,setCspCandidateOutcome,cspDisabledStatus} from '../../../lib/csp-validation';
 import {agentAuth,agentData,cspIdentityData,agentError} from '../../../lib/agents-store';
 import {resources} from '../../../lib/store';
 import {cspKinds,cspKey,cspNonRetained,cspResolvedEvent,validateCspEvent,deduplicateCsp,validDate,latestAnnual,parisToday,projectCsp,CSP_SOURCE} from '../../../lib/csp';
@@ -212,7 +212,11 @@ export async function PATCH(request:Request){try{
   return Response.json({ok:true,...cspProgress('validated',detail)});
  }
  if(b.action==='disable'){
-  const changed=await db.prepare("UPDATE agent_imports SET status='disabled:validated' WHERE id=? AND status='validated' AND detail=?").bind(b.id,row.rawDetailText??JSON.stringify(row.rawDetail||row.detail)).run();if(changed.meta.changes!==1)fail('Le relevé a changé. Recharger avant de réessayer.',409);return Response.json({ok:true});
+  const next=cspDisabledStatus(row.status);if(!next)fail('Ce document est déjà désactivé.',409);
+  const changed=await db.prepare('UPDATE agent_imports SET status=? WHERE id=? AND status=? AND detail=?').bind(next,b.id,row.status,row.rawDetailText??JSON.stringify(row.rawDetail||row.detail)).run();if(changed.meta.changes!==1)fail('Le relevé a changé. Recharger avant de réessayer.',409);return Response.json({ok:true,status:next});
+ }
+ if(b.action==='enable'&&row.status==='disabled:review'){
+  const changed=await db.prepare('UPDATE agent_imports SET status=? WHERE id=? AND status=? AND detail=?').bind('review',b.id,row.status,row.rawDetailText??JSON.stringify(row.rawDetail||row.detail)).run();if(changed.meta.changes!==1)fail('Le relevé a changé. Recharger avant de réessayer.',409);return Response.json({ok:true,status:'review'});
  }
  const persistedApproved=new Set((row.rawDetail?.events||row.detail.events||[]).filter((e:CspEvent)=>e.approved).map((e:CspEvent)=>e.id));
  const newAcknowledgements=row.detail.events.some((e:CspEvent)=>e.approved&&e.acknowledgedByDocument&&!persistedApproved.has(e.id));

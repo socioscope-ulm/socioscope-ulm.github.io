@@ -197,3 +197,14 @@ test('verified RD + same-day overlapping ODJ + later distinct NR award replay on
   assert.equal(current(result.data).nr,215);
  }
 });
+
+import {cspDisabledStatus,cspCanPurge} from '../src/lib/csp-validation.ts';
+test('un brouillon CSP peut être désactivé avant suppression sans devenir validé',()=>{
+ assert.equal(cspDisabledStatus('review'),'disabled:review');
+ assert.equal(cspDisabledStatus('validated'),'disabled:validated');
+ assert.equal(cspDisabledStatus('disabled:review'),null);
+ assert.equal(cspCanPurge('review'),false);
+ assert.equal(cspCanPurge('validated'),false);
+ assert.equal(cspCanPurge('disabled:review'),true);
+ assert.equal(cspCanPurge('disabled:validated'),true);
+});

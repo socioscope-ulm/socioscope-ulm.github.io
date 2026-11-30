@@ -1,3 +1,4 @@
+import {cspCanPurge} from '../src/lib/csp-validation';
 import {db,bucket} from './storage';
 type Kind='social'|'rup'|'csp';
 const fail=(message:string,status=409):never=>{throw Object.assign(Error(message),{status});};
@@ -18,7 +19,7 @@ export async function purgeDisabledImport(kind:Kind,id:string){
    if(JSON.parse(row.detail||'{}').kind!==kind)fail('Type de document non conforme.');
    if(kind==='rup'){
     if(row.status!=='validated'||!await tx.prepare('SELECT source_id FROM rup_source_exclusions WHERE source_id=?').bind(id).first())fail('Désactiver le RUP avant de le supprimer.');
-   }else if(row.status!=='disabled:validated')fail('Désactiver le relevé avant de le supprimer.');
+   }else if(!cspCanPurge(row.status))fail('Désactiver le relevé avant de le supprimer.');
    if(await tx.prepare("SELECT id FROM agent_imports WHERE id<>? AND position(? in detail)>0 LIMIT 1").bind(id,id).first())fail('Un autre document référence encore cet import.');
    if(await tx.prepare("SELECT id FROM agent_decisions WHERE source=? OR position(? in COALESCE(note,''))>0 OR position(? in id)>0 LIMIT 1").bind(id,id,id).first())fail('Une décision ou une correction individuelle référence encore cet import.');
   }
