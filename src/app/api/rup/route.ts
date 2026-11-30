@@ -1,3 +1,4 @@
+import {purgeDisabledImport} from '../../../../server/purge-import';
 import {collectRupDateConflicts} from '../../../lib/rup-date-conflicts';
 import {snapshot} from '../../../lib/agents';
 import {CSP_SOURCE,parisToday} from '../../../lib/csp';
@@ -44,7 +45,7 @@ export async function GET(request:Request){try{
   return Response.json({situations,total:situations.length,population:agents.length,source:{id:source.id,label:source.label,date:source.date},sources:sources.map(s=>({id:s.id,label:s.label,date:s.date}))},{headers:{'Cache-Control':'no-store'}});
  }
 
- const disabledSources=excluded.map(id=>{const historical=archivedSources.find(x=>x.id===id);const imported=imports.results.find(x=>x.id===id);return historical?{id,name:historical.name,date:historical.date,count:historical.count}:imported?{id,name:imported.name,date:imported.date,count:imported.count}:{id,name:id,date:'',count:0};});
+ const disabledSources=excluded.map(id=>{const historical=archivedSources.find(x=>x.id===id);const imported=imports.results.find(x=>x.id===id);return historical?{id,name:historical.name,date:historical.date,count:historical.count}:imported?{id,name:imported.name,date:imported.date,count:imported.count,canPurge:id.startsWith('rup-imp-')}:{id,name:id,date:'',count:0};});
  const annual=new Map<number,{year:number;files:number;agents:Set<string>;sexes:Map<string,Set<string>>}>();
  for(const src of rup.sources){
    const year=Number(String(src.date).slice(0,4));if(!Number.isFinite(year))continue;
@@ -113,8 +114,9 @@ export async function POST(request:Request){const denied=accessError(request,tru
  }catch(e){return agentError(e);}}
 
 export async function DELETE(request:Request){const denied=accessError(request,true);if(denied)return denied;try{
- await agentAuth(request,true);const body=await request.json() as {id?:string};
- const id=String(body.id||'');const archived=JSON.parse(rupSeedText) as {sources:{id:string;name:string}[]};
+ await agentAuth(request,true);const body=await request.json() as {id?:string;action?:string};
+ const id=String(body.id||'');
+ if(body.action==='purge')return Response.json(await purgeDisabledImport('rup',id));const archived=JSON.parse(rupSeedText) as {sources:{id:string;name:string}[]};
  const imported=await resources().db.prepare('SELECT id,detail FROM agent_imports WHERE id=?').bind(id).first<any>();
  const isImport=imported&&JSON.parse(imported.detail||'{}').kind==='rup';
  if(!archived.sources.some(x=>x.id===id)&&!isImport)throw Object.assign(Error('RUP non reconnu.'),{status:404});

@@ -1,3 +1,4 @@
+import {purgeDisabledImport} from '../../../../server/purge-import';
 import {isPendingAdmission,resolvePendingAdmissions} from '../../../lib/csp-pending-admission';
 import {recoverTitularisationCells} from '../../../lib/csp-salary-cells';
 import {recoverCspPages,confirmCspPage} from '../../../lib/csp-recovery';
@@ -138,6 +139,7 @@ export async function PATCH(request:Request){try{
   return Response.json({ok:true,id:manual.events[0].id,from:entry.nrBefore,to:entry.nrBefore+5,reason:manualNRReasons[entry.reason]});
  }
  if(typeof b.id!=='string'||!b.id.startsWith('csp-'))fail('Relevé invalide.');const {db}=resources();const row=(await imports()).find(r=>r.id===b.id);if(!row||row.detail.kind!=='csp')fail('Relevé introuvable.',404);
+ if(b.action==='purge')return Response.json(await purgeDisabledImport('csp',b.id));
  if(b.action==='set-candidacy-outcome'){
   if(!['review','validated'].includes(row.status)||row.detail.documentType!=='cr'||row.status==='validated'&&!row.detail.perEventValidation||typeof b.eventId!=='string'||typeof b.nonRetained!=='boolean')fail('Choisir une candidature de l’ODJ actif et son classement.');
   const events=setCspCandidateOutcome(row.detail.events||[],b.eventId,b.nonRetained);
