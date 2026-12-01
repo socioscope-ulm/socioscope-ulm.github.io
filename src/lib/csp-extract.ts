@@ -82,6 +82,7 @@ export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd'){
     e.agency=cell(.20,.43).replace(/^UNITE LOGISTIQUE MAINTENANCE\s*\/\s*/i,'');e.team=cell(.43,.65).split('/')[0].trim();e.job=cell(.77,.91);e.gfAfter=Number(cell(.91,1).match(/\d+/)?.[0])||undefined;
    }else if(kind==='titularisation'){
     // Titularisation date is not an arrival date and does not alter GF/NR.
+    e.gfDelta=0;
    }else if(kind==='mutation'){
     e.job=cell(.43,.56);e.location=cell(.70,.815);const loc=e.location.split('/').map(s=>s.trim());if(loc.length>=2&&normalName(loc[0]).includes('UNITE LOGISTIQUE MAINTENANCE')){e.agency=loc[1];e.team=loc[2]||'';}
     const gf=cell(.815,.895);e.gfDelta=/GF constant/i.test(gf)?0:Number(gf.match(/\d+/)?.[0])||0;

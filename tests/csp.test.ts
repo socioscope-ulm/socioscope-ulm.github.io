@@ -208,3 +208,17 @@ test('un brouillon CSP peut être désactivé avant suppression sans devenir val
  assert.equal(cspCanPurge('disabled:review'),true);
  assert.equal(cspCanPurge('disabled:validated'),true);
 });
+
+ test('historical titularisations are ready without replaying salary or career, including legacy imports',()=>{
+ const original=structuredClone(base);
+ for(const gfDelta of [undefined,0]){
+  const e=event({kind:'titularisation',effective:'2025-09-01',gfDelta,gfBefore:9,gfAfter:9,nrBefore:200,nrAfter:200});
+  const preview=prepareCsp(base,[e])[0];assert.equal(preview.state,'ready');assert.match(preview.problem,/sans réapplication/);
+  assert.equal(prepareCsp(base,[e],[imported([e])])[0].state,'duplicate');
+  const p=projectCsp(base,[imported([e])],'2026-03-24');const r=current(p.data);
+  assert.equal(r.gf,9);assert.equal(r.nr,200);assert.equal(r.entryIEG,'2000-01-01');
+  assert.equal(prepareCsp(base,[{...e,nrAfter:205}])[0].state,'blocked');
+  assert.equal(prepareCsp(base,[{...e,extractionIssue:'Lecture incertaine'}])[0].state,'blocked');
+ }
+ assert.deepEqual(base,original);
+ });
