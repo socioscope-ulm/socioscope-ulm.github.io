@@ -1,11 +1,13 @@
 'use client';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {BarChart3,ChevronRight,Download,RefreshCw} from 'lucide-react';
+import {loadAgentCatalog} from '../lib/agent-catalog';
 import {isNRWithoutAgency,type NRReportRow} from '../lib/csp-nr-report';
 import type {AccountedNRRow,NRAllocationScope} from '../lib/nr-allocation';
 type Report={year:number;rows:AccountedNRRow[];totalCsp:number;totalManual:number;total:number;toVerify:number;agents:number;totalUlm:number;totalOutside:number;totalToClarify:number;totalRecorded:number;cspUlm:number;manualUlm:number};
 const fmt=(v:number)=>new Intl.NumberFormat('fr-FR').format(v);
 const dated=(s:string)=>/^\d{4}-\d{2}-\d{2}$/.test(s)?s.slice(8)+'/'+s.slice(5,7)+'/'+s.slice(0,4):s;
+const minimumReasonLength=12;
 function csv(rows:NRReportRow[],year:number){
  const values=[['Identifiant','Agent','Agence au moment du mouvement','Date d’effet','Motif','GF avant','GF après','NR avant','NR après','NR attribués','Provenance','Date de CSP','Document','Contrôle'],
  ...rows.map(r=>[r.agentId,r.name,r.agency,r.effective,r.motif,r.beforeGF??'',r.afterGF??'',r.beforeNR??'',r.afterNR??'',r.nr??'',r.source==='manual'?'Administratif':'CSP',r.meetingDate,r.supportingDocument?r.document+' / ODJ associé : '+r.supportingDocument:r.document,r.justification])];
@@ -29,14 +31,26 @@ export default function CspNRReport(){
  const [scope,setScope]=useState<NRAllocationScope>('to_clarify');
  const [draftAgency,setDraftAgency]=useState('');
  const [relatedAgency,setRelatedAgency]=useState('');
+ const [catalogAgencies,setCatalogAgencies]=useState<string[]|null>(null);
  const [reason,setReason]=useState('');
  const [saving,setSaving]=useState(false);
  const [saveError,setSaveError]=useState('');
+ const editorOpen=editing!==null;
+ const reasonLength=reason.trim().length;
+ const attributingAgencyMissing=scope==='ulm'&&isNRWithoutAgency({agency:draftAgency,nr:1});
  const detailRef=useRef<HTMLDivElement>(null);
  const [detailRequest,setDetailRequest]=useState(0);
  const openDetail=(filter:'manual'|'unchecked'|'unresolved'|'outside')=>{setDetailFilter(filter);setShowDetail(true);setPage(0);setDetailRequest(v=>v+1);};
  const edit=(r:AccountedNRRow)=>{setEditing(r);setScope(r.allocationScope);setDraftAgency(r.accountingAgency||(!isNRWithoutAgency(r)?r.agency:''));setRelatedAgency(r.relatedAgency||(!isNRWithoutAgency(r)?r.agency:''));setReason(r.allocationReason||'');setSaveError('');};
- const save=async()=>{if(!editing)return;setSaving(true);setSaveError('');try{const res=await fetch('/api/csp',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'set-nr-allocation',rowId:editing.id,agentId:editing.agentId,year,scope,agency:draftAgency,relatedAgency,reason})});const body=await res.json();if(!res.ok)throw Error(body.error||'Classement non enregistré.');setEditing(null);setRevision(v=>v+1);}catch(e){setSaveError((e as Error).message);}finally{setSaving(false);}};
+ const save=async()=>{if(!editing||saving||attributingAgencyMissing||reasonLength<minimumReasonLength)return;setSaving(true);setSaveError('');try{const res=await fetch('/api/csp',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'set-nr-allocation',rowId:editing.id,agentId:editing.agentId,year,scope,agency:draftAgency,relatedAgency,reason})});const body=await res.json().catch(()=>null);if(!res.ok||body?.ok!==true)throw Error(body?.error||'Classement non enregistré (HTTP '+res.status+').');setEditing(null);setRevision(v=>v+1);}catch(e){setSaveError((e as Error).message);}finally{setSaving(false);}};
+ useEffect(()=>{
+  if(!editorOpen||catalogAgencies!==null)return;
+  let active=true;
+  loadAgentCatalog().then(data=>{
+   if(active&&Array.isArray(data.agencies))setCatalogAgencies(data.agencies.filter((value:unknown):value is string=>typeof value==='string'));
+  }).catch(()=>{/* Les agences du bilan restent proposées si le catalogue est indisponible. */});
+  return ()=>{active=false;};
+ },[editorOpen,catalogAgencies]);
  useEffect(()=>{if(detailRequest){detailRef.current?.scrollIntoView({behavior:'smooth',block:'start'});detailRef.current?.focus({preventScroll:true});}},[detailRequest]);
  useEffect(()=>setPage(0),[report]);
  const [showAllCsp,setShowAllCsp]=useState(false);
@@ -53,6 +67,14 @@ export default function CspNRReport(){
   return ()=>controller.abort();
  },[hasOpened,year,revision]);
  const agencies=useMemo(()=>[...new Set(report?.rows.filter(r=>r.allocationScope==='ulm').map(r=>r.accountingAgency).filter(Boolean)||[])].sort((a,b)=>a.localeCompare(b,'fr')),[report]);
+ const allocationAgencies=useMemo(()=>{
+  const known=[...(catalogAgencies||[]),...(report?.rows.flatMap(r=>[r.agency,r.accountingAgency,r.relatedAgency])||[])];
+  return [...new Set(known.map(value=>value.trim()).filter(value=>!isNRWithoutAgency({agency:value,nr:1})))].sort((a,b)=>a.localeCompare(b,'fr'));
+ },[catalogAgencies,report]);
+ const agencyOptions=(selected:string)=>(
+  <>{selected&&!allocationAgencies.includes(selected)&&<option value={selected}>{selected}</option>}
+   {allocationAgencies.map(value=><option key={value} value={value}>{value}</option>)}</>
+ );
  const rows=useMemo(()=>report?.rows.filter(r=>(!agency||r.allocationScope==='ulm'&&r.accountingAgency===agency)&&(!kind||r.kind===kind))||[],[report,agency,kind]);
  const detailRows=(detailFilter==='unresolved'||detailFilter==='outside'?(report?.rows||[]):rows).filter(r=>detailFilter==='manual'?r.source==='manual'&&r.nr!==null&&r.allocationScope==='ulm':detailFilter==='unchecked'?r.nr===null:detailFilter==='unresolved'?r.allocationScope==='to_clarify'&&r.nr!==null:detailFilter==='outside'?r.allocationScope==='outside_ulm':true);
  const valid=rows.filter(r=>r.nr!==null&&r.allocationScope==='ulm');
@@ -99,17 +121,21 @@ export default function CspNRReport(){
     <p>{detailFilter==='manual'?'Attributions administratives prises en compte dans la case « NR administratifs hors CSP ».':detailFilter==='unchecked'?'Le gain de NR de ces décisions ne peut pas être établi avec certitude : elles sont exclues des totaux.':detailFilter==='unresolved'?'Ces NR figurent dans les parcours, mais leur organisme attributaire doit être confirmé. Ils ne sont pas imputés à l’ULM avant classement.':detailFilter==='outside'?'NR attribués par une autre unité : ils restent dans les historiques individuels, sans créditer le bilan ULM.':'Détail des décisions pour les filtres sélectionnés.'}</p>
     {detailFilter!=='all'&&<button className="btn" onClick={()=>{setDetailFilter('all');setPage(0);}}>Voir toutes les décisions</button>}
     <div className="table-scroll"><table><thead><tr><th>Agent / identifiant</th><th>Date d’effet</th><th>Agence</th><th>Motif / provenance</th><th>GF avant / après</th><th>NR avant / après</th><th>NR attribués</th><th>Explication / contrôle</th><th>Document de référence</th><th>Date de séance / saisie</th><th>Affectation comptable</th></tr></thead><tbody>{detailRows.slice(page*50,(page+1)*50).map(r=><tr key={r.id}><td>{r.name}<br/><small>{r.agentId||'Identifiant non renseigné'}</small></td><td>{dated(r.effective)}</td><td>{r.agency}</td><td>{r.motif}<br/><small>{r.source==='manual'?'Administratif hors CSP':'CSP'}</small></td><td>{r.beforeGF??'—'} / {r.afterGF??'—'}</td><td>{r.beforeNR??'—'} / {r.afterNR??'—'}</td><td>{r.nr===null?'À vérifier':fmt(r.nr)}</td><td>{r.allocationScope==='outside_ulm'?'NR attribué hors ULM : non imputé à la comptabilité des agences ULM.':r.allocationScope==='to_clarify'?'Origine de l’attribution à clarifier : pas d’imputation ULM tant que la situation n’est pas classée.':r.nr===null?(r.beforeNR!==null&&r.afterNR!==null?'NR après inférieur au NR avant : gain à vérifier.':'NR avant ou après manquant ou invalide et gain non établi.') :r.justification==='nombre de NR déclaré'?'Nombre de NR déclaré dans la décision.':'Écart entre les indices NR avant et après, divisé par 5.'}</td><td>{r.document||'Document non renseigné'}{r.supportingDocument&&<><br/><small>ODJ associé : {r.supportingDocument} (reclassement déjà compté via le RD)</small></>}</td><td>{r.meetingDate?dated(r.meetingDate):'—'}</td><td><strong>{r.allocationScope==='outside_ulm'?'Hors ULM':r.allocationScope==='to_clarify'?'À clarifier':'ULM'}</strong>{r.relatedAgency&&<><br/><small>Rattachement : {r.relatedAgency}</small></>}{r.allocationReason&&<><br/><small>{r.allocationReason}</small></>}{r.nr!==null&&r.nr>0&&<><br/><button type="button" className="btn" onClick={()=>edit(r)}>Classer / modifier</button></>}</td></tr>)}{!detailRows.length&&<tr><td colSpan={11}>Aucune situation pour les filtres sélectionnés.</td></tr>}</tbody></table></div>
-    {editing&&<div className="notice" style={{marginTop:16,padding:14}}><h4>Classement comptable — {editing.name}</h4><p>{dated(editing.effective)} · {editing.motif} · {editing.nr} NR · {editing.document}</p>
-     <div style={{display:'flex',flexWrap:'wrap',gap:12,marginBottom:10}}>
+    {editing&&<form className="notice nr-allocation-editor" onSubmit={event=>{event.preventDefault();void save();}}>
+     <h4>Classement comptable — {editing.name}</h4>
+     <p>{dated(editing.effective)} · {editing.motif} · {editing.nr} NR · {editing.document}</p>
+     <div className="nr-allocation-fields">
       <label>Origine du NR<select value={scope} onChange={e=>setScope(e.target.value as NRAllocationScope)}><option value="to_clarify">À clarifier</option><option value="ulm">Attribué par ULM</option><option value="outside_ulm">Attribué hors ULM</option></select></label>
-      {scope==='ulm'&&<label>Agence ULM attributaire<input value={draftAgency} onChange={e=>setDraftAgency(e.target.value)} placeholder="Agence ULM" maxLength={180}/></label>}
-      <label>Agence de rattachement connue (information)<input value={relatedAgency} onChange={e=>setRelatedAgency(e.target.value)} placeholder="Facultatif" maxLength={180}/></label>
+      {scope==='ulm'&&<label>Agence ULM attributaire<select required value={draftAgency} onChange={e=>setDraftAgency(e.target.value)}><option value="">Choisir une agence</option>{agencyOptions(draftAgency)}</select></label>}
+      <label>Agence de rattachement (facultative)<select value={relatedAgency} onChange={e=>setRelatedAgency(e.target.value)}><option value="">Non renseignée</option>{agencyOptions(relatedAgency)}</select></label>
      </div>
-     <label>Justification du classement<textarea rows={2} value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} placeholder="Préciser l'unité attributaire et la source de confirmation" style={{display:'block',width:'100%'}}/></label>
+     <label>Justification du classement<textarea rows={4} required value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} placeholder="Préciser l’origine de l’attribution et la source qui la confirme" aria-describedby="nr-allocation-reason-help"/></label>
+     <p id="nr-allocation-reason-help">Minimum {minimumReasonLength} caractères. {reasonLength} caractère{reasonLength>1?'s':''} saisi{reasonLength>1?'s':''}.</p>
+     {attributingAgencyMissing&&<p>Sélectionner l’agence attributaire pour enregistrer le classement.</p>}
      <p style={{fontSize:13}}>Cette action modifie uniquement le bilan de répartition des NR, jamais le GF/NR, l’historique ou les CSP validées. « À clarifier » conserve le dossier en attente d’attribution fiable.</p>
      {saveError&&<p role="alert">{saveError}</p>}
-     <div style={{display:'flex',gap:8,marginTop:10}}><button className="btn" disabled={saving||reason.trim().length<12||(scope==='ulm'&&!draftAgency.trim())} onClick={save}>{saving?'Enregistrement…':'Enregistrer le classement'}</button><button className="btn" disabled={saving} onClick={()=>setEditing(null)}>Annuler</button></div>
-    </div>}
+     <div className="nr-allocation-actions"><button type="submit" className="btn primary" disabled={saving||reasonLength<minimumReasonLength||attributingAgencyMissing}>{saving?'Enregistrement…':'Enregistrer le classement'}</button><button type="button" className="btn" disabled={saving} onClick={()=>setEditing(null)}>Annuler</button></div>
+    </form>}
     <div style={{display:'flex',gap:10,alignItems:'center',marginTop:10}}><button className="btn" disabled={page===0} onClick={()=>setPage(p=>Math.max(0,p-1))}>Précédent</button><span>Page {page+1} / {Math.max(1,Math.ceil(detailRows.length/50))}</span><button className="btn" disabled={(page+1)*50>=detailRows.length} onClick={()=>setPage(p=>p+1)}>Suivant</button></div>
    </div>}
    <p className="filter-note" style={{marginTop:12}}>Une décision déjà reconnue par un autre ODJ/RD n’est comptée qu’une fois. Nominations à NR constant, candidatures non retenues et mouvements non approuvés sont exclus. Les corrections manuelles sont présentées séparément.</p>

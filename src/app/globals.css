@@ -292,3 +292,13 @@
  .csp-record-list td:nth-child(4)::before{content:'Statut : ';font-weight:600;}
  .csp-record-list .csp-record-actions{width:100%;grid-template-columns:repeat(2,minmax(0,1fr));}
 }
+
+.notice.nr-allocation-editor{display:block;margin:16px 0 0;padding:16px}
+.nr-allocation-editor h4{margin:0 0 6px;font-size:15px}
+.nr-allocation-editor p{margin:6px 0 12px}
+.nr-allocation-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;margin:14px 0}
+.nr-allocation-editor label{display:grid;align-content:start;gap:6px;min-width:0}
+.nr-allocation-editor select,.nr-allocation-editor textarea{box-sizing:border-box;width:100%;min-width:0}
+.nr-allocation-editor textarea{min-height:110px;padding:10px;font:inherit;font-size:14px;resize:vertical}
+.nr-allocation-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.nr-allocation-editor .nr-allocation-actions button{margin-left:0}
