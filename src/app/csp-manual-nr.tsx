@@ -6,6 +6,11 @@ import type {ManualNRPayload,ManualNRReason} from '../lib/csp-manual-nr';
 const day=(v:string)=>v?new Intl.DateTimeFormat('fr-FR',{dateStyle:'medium',timeZone:'UTC'}).format(new Date(v+'T12:00:00Z')):'—';
 const initial:ManualNRPayload={agentId:'',name:'',effective:'',gf:0,nrBefore:0,reason:'document_indisponible',comment:''};
 type Stored=ManualNRPayload&{id:string;created:string;actor:string};
+type IdentityField='agentId'|'name';
+type IdentityCandidate={nni:string;name:string;agency:string};
+type IdentityQuery={field:IdentityField;value:string};
+type IdentityResults={query:IdentityQuery;rows:IdentityCandidate[];error?:string};
+const identityText=(value:string)=>value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toUpperCase();
 export default function CspManualNR({onSaved}:{onSaved:()=>void}){
  const [entry,setEntry]=useState<ManualNRPayload>({...initial});
  const [confirmed,setConfirmed]=useState(false);
@@ -13,6 +18,43 @@ export default function CspManualNR({onSaved}:{onSaved:()=>void}){
  const [loading,setLoading]=useState(false);
  const [error,setError]=useState(''),[notice,setNotice]=useState('');
  const [refresh,setRefresh]=useState(0);
+ const [lookup,setLookup]=useState<IdentityQuery|null>(null);
+ const [lookupResults,setLookupResults]=useState<IdentityResults|null>(null);
+ const [selectedIdentity,setSelectedIdentity]=useState(false);
+ const lookupActive=lookup!==null&&lookup.value.trim().length>=2;
+ const visibleResults=lookupResults?.query===lookup?lookupResults:null;
+ useEffect(()=>{
+  if(!lookup||lookup.value.trim().length<2)return;
+  const controller=new AbortController();
+  const timer=window.setTimeout(async()=>{
+   try{
+    const params=new URLSearchParams({view:'list',archive:'1',q:lookup.value.trim()});
+    const response=await fetch('/api/agents?'+params,{cache:'no-store',signal:controller.signal});
+    const data=await response.json();
+    if(!response.ok)throw Error(data?.error||'Recherche indisponible');
+    if(!Array.isArray(data.records))throw Error('Réponse de recherche invalide');
+    const matches=new Map<string,IdentityCandidate>();
+    const needle=identityText(lookup.value);
+    for(const row of data.records){
+     const nni=typeof row.nni==='string'?row.nni.trim().toUpperCase():'';
+     const name=typeof row.name==='string'?row.name.trim():'';
+     if(!/^[A-Z0-9]{6}$/.test(nni)||!name||matches.has(nni))continue;
+     const haystack=identityText(lookup.field==='agentId'?nni:name);
+     if(!haystack.includes(needle))continue;
+     matches.set(nni,{nni,name,agency:typeof row.agency==='string'?row.agency:''});
+    }
+    const rank=(row:IdentityCandidate)=>{
+     const value=identityText(lookup.field==='agentId'?row.nni:row.name);
+     return value===needle?0:value.startsWith(needle)?1:2;
+    };
+    const rows=[...matches.values()].sort((a,b)=>rank(a)-rank(b)||a.name.localeCompare(b.name,'fr')||a.nni.localeCompare(b.nni)).slice(0,12);
+    if(!controller.signal.aborted)setLookupResults({query:lookup,rows});
+   }catch{
+    if(!controller.signal.aborted)setLookupResults({query:lookup,rows:[],error:'Recherche indisponible. Vous pouvez continuer la saisie manuellement.'});
+   }
+  },600);
+  return()=>{window.clearTimeout(timer);controller.abort();};
+ },[lookup]);
  useEffect(()=>{
   let alive=true;
   fetch('/api/csp?manual=1',{cache:'no-store'}).then(async r=>{const b=await r.json();if(!r.ok)throw Error(b?.error||'Historique indisponible');return b;})
@@ -21,6 +63,15 @@ export default function CspManualNR({onSaved}:{onSaved:()=>void}){
   return()=>{alive=false;};
  },[refresh]);
  const change=(patch:Partial<ManualNRPayload>)=>{setEntry(v=>({...v,...patch}));setConfirmed(false);setNotice('');};
+ const editIdentity=(field:IdentityField,value:string)=>{
+  if(value===entry[field])return;
+  const patch:Partial<ManualNRPayload>=field==='agentId'?{agentId:value}:{name:value};
+  if(selectedIdentity){if(field==='agentId')patch.name='';else patch.agentId='';}
+  setSelectedIdentity(false);change(patch);setLookup({field,value});setLookupResults(null);
+ };
+ const chooseIdentity=(row:IdentityCandidate)=>{
+  change({agentId:row.nni,name:row.name});setSelectedIdentity(true);setLookup(null);setLookupResults(null);
+ };
  const valid=entry.agentId.length===6&&entry.name.trim().length>=3&&/^\d{4}-\d{2}-\d{2}$/.test(entry.effective)&&entry.gf>=1&&entry.gf<=30&&entry.nrBefore>=5&&entry.nrBefore<=990&&entry.nrBefore%5===0&&entry.comment.trim().length>=20&&(!entry.arrivalConfirmed||!!entry.arrivalAgency?.trim()&&!!entry.arrivalEffective&&entry.arrivalEffective>=entry.effective)&&confirmed;
  const save=async()=>{
   if(!valid)return;setLoading(true);setError('');setNotice('');
@@ -29,7 +80,7 @@ export default function CspManualNR({onSaved}:{onSaved:()=>void}){
    const b=await r.json().catch(()=>null);
    if(!r.ok)throw Error(b?.error||'Avancement non enregistré.');
    setNotice('Avancement au choix enregistré au '+day(entry.effective)+' : NR '+b.from+' → '+b.to+'. '+(entry.arrivalConfirmed?'Arrivée provisoire ULM au '+day(entry.arrivalEffective!)+' ; le bordereau officiel reste à confirmer. ':'')+'Cette décision est distincte des bordereaux CSP officiels.');
-   setEntry({...initial});setConfirmed(false);setRefresh(x=>x+1);onSaved();
+   setEntry({...initial});setLookup(null);setLookupResults(null);setSelectedIdentity(false);setConfirmed(false);setRefresh(x=>x+1);onSaved();
   }catch(e){setError((e as Error).message);}finally{setLoading(false);}
  };
  return <details className="document-folder csp-subsection" aria-label="Avancement NR manuel">
@@ -39,8 +90,20 @@ export default function CspManualNR({onSaved}:{onSaved:()=>void}){
    <p>Enregistrer un avancement au choix ou une régularisation lorsque le bordereau CSP n’est pas disponible. Fonction générique pour tous les agents, réservée à l’administrateur.</p></div></div>
   <p className="filter-note">L’avancement manuel est identifié séparément d’un ODJ/RD. Il est soumis au contrôle chronologique : aucun gain n’est enregistré si la situation précédente n’est pas confirmée. Un NR gagné correspond à +5 sur sa valeur.</p>
   <div className="csp-editor">
-   <label>NNI (6 caractères)<input value={entry.agentId} maxLength={6} placeholder="NNI de l’agent" onChange={e=>change({agentId:e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,'')})}/></label>
-   <label>Nom et prénom<input value={entry.name} maxLength={179} onChange={e=>change({name:e.target.value})}/></label>
+   <label>NNI (6 caractères)<input value={entry.agentId} maxLength={6} autoComplete="off" placeholder="Rechercher un NNI" onChange={e=>editIdentity('agentId',e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,''))}/></label>
+   <label>Nom et prénom<input value={entry.name} maxLength={179} autoComplete="off" placeholder="Rechercher un nom ou prénom" onChange={e=>editIdentity('name',e.target.value)}/></label>
+   <div style={{gridColumn:'1 / -1'}}>
+    <small>Recherche dès 2 caractères. Sélectionnez un agent pour compléter automatiquement son NNI et son nom. La saisie manuelle reste possible.</small>
+    {lookupActive&&<div className="notice" style={{marginTop:8}}>
+     <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8}}>
+      <strong>Agents proposés</strong><button type="button" className="btn" onClick={()=>{setLookup(null);setLookupResults(null);}}>Fermer</button>
+     </div>
+     {!visibleResults?<p role="status">Recherche en cours…</p>:visibleResults.error?<p role="status">{visibleResults.error}</p>:visibleResults.rows.length===0?<p role="status">Aucun agent trouvé. Précisez la recherche ou continuez manuellement.</p>:
+      <div style={{display:'grid',gap:6,marginTop:8,maxHeight:240,overflowY:'auto'}}>
+       {visibleResults.rows.map(row=><button type="button" className="btn" key={row.nni} onClick={()=>chooseIdentity(row)} style={{display:'block',width:'100%',textAlign:'left',whiteSpace:'normal',overflowWrap:'anywhere'}}><strong>{row.name}</strong><br/><small>{row.nni}{row.agency?' · '+row.agency:''}</small></button>)}
+      </div>}
+    </div>}
+   </div>
    <label>Date d’effet<input type="date" value={entry.effective} onChange={e=>change({effective:e.target.value})}/></label>
    <label>GF maintenu<input type="number" min={1} max={30} value={entry.gf||''} onChange={e=>change({gf:Number(e.target.value)})}/></label>
    <label>NR avant<input type="number" min={5} max={990} step={5} value={entry.nrBefore||''} onChange={e=>change({nrBefore:Number(e.target.value)})}/></label>
