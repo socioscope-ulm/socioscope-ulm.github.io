@@ -85,3 +85,27 @@ test('RD with explicit GF/NR before and after uses absolute values and keeps inc
  const r=extractCspPages([make('165')],'rd');assert.equal(r.events.length,1);const e=r.events[0];assert.equal(e.gfBefore,10);assert.equal(e.gfAfter,11);assert.equal(e.gfDelta,1);assert.equal(e.nrBefore,155);assert.equal(e.nrAfter,165);assert.equal(e.extractionIssue,undefined);
  const bad=extractCspPages([make('170')],'rd');assert.ok(bad.events[0].extractionIssue);assert.equal(bad.reports[0].status,'unsupported');
 });
+
+test('concordant ODJ and RD admission is ready without a permanent NNI and retains the documented entry NR',async()=>{
+ const {prepareCspDocuments}=await import('../src/lib/csp-candidates.ts');
+ const {cspResolvedEvent,projectCsp,CSP_SOURCE}=await import('../src/lib/csp.ts');
+ const {snapshot}=await import('../src/lib/agents.ts');
+ const data={sources:[{id:'annual',date:'2025-12-31',primary:true} as any],records:[],events:[],issues:[],updated:''};
+ const rd:CspEvent={id:'rd-row',name:'EXEMPLE CAMILLE',kind:'admission',page:1,selected:true,effective:'2026-02-01',gfAfter:13,agency:'AGENCE FICTIVE',job:'MANAGER',team:'SERVICE FICTIF'};
+ const odj={...rd,id:'odj-row',nrAfter:225};
+ const doc={id:'odj',name:'ODJ fictif',date:'2026-01-20',status:'validated',documentType:'cr' as const,events:[odj]};
+ const current={id:'rd',name:'RD fictif',documentType:'rd' as const,status:'review'};
+ const preview=prepareCspDocuments(data,[rd],[],doc.date,[doc],current)[0];
+ assert.equal(preview.state,'ready',preview.problem);assert.equal(preview.identityPending,true);assert.equal(preview.gfBefore,13);assert.equal(preview.gfAfter,13);assert.equal(preview.nrAfter,225);assert.equal(preview.approved,undefined);
+ const stored=cspResolvedEvent(rd,preview);assert.equal(stored.nrAfter,225);assert.equal(stored.gfBefore,13);
+ const approved={...stored,approved:true};const projected=projectCsp(data,[{...current,date:doc.date,status:'validated',events:[approved]}],'2026-05-01');
+ assert.equal(projected.issues.length,0);const rows=snapshot(projected.data,CSP_SOURCE);assert.equal(rows.length,1);assert.equal(rows[0].nni,undefined);assert.equal(rows[0].gf,13);assert.equal(rows[0].nr,225);
+ const run=(docs:any[],entry=rd,base=data as any)=>prepareCspDocuments(base,[entry],[],doc.date,docs,current)[0];
+ assert.equal(run([]).state,'blocked');assert.equal(run([{...doc,status:'disabled:validated'}]).state,'blocked');
+ for(const patch of [{gfAfter:14},{agency:'AUTRE AGENCE'},{job:'AUTRE EMPLOI'},{effective:'2026-03-01'}])assert.equal(run([{...doc,events:[{...odj,...patch}]}]).state,'blocked');
+ assert.equal(run([doc,{...doc,id:'odj-2'}]).state,'blocked');
+ assert.equal(run([doc],{...rd,nrAfter:230}).state,'blocked');
+ const identities=[{name:rd.name,nni:'Z90123',source:'rup',date:'2026-01-01'},{name:rd.name,nni:'Z90124',source:'rup',date:'2026-01-01'}];
+ assert.equal(run([doc],rd,{...data,cspIdentities:identities}).state,'blocked');
+ assert.equal(run([{...doc,events:[{...odj,nrAfter:undefined}]}]).nrAfter,undefined);
+});

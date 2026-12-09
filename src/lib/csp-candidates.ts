@@ -36,6 +36,48 @@ export function preparePendingCspArrivals(data:AgentData,events:CspEvent[],date:
  });
 }
 
+// A matching RD confirms the admission itself. The ODJ can supply the
+// printed entry NR; it is not an independent second career movement.
+function completeRdAdmissions(data:AgentData,events:CspEvent[],date:string,documents:CspImport[],current?:{id:string;documentType:'rd'|'cr'}):CspEvent[]{
+ if(current?.documentType!=='rd')return events;
+ const odjs=documents.filter(d=>d.id!==current.id&&d.date===date&&d.documentType==='cr'&&!d.status.startsWith('disabled'));
+ const identities=new Map<string,Set<string>>();
+ const add=(name:string,id:string)=>{const key=cspNameKey(name),ids=identities.get(key)||new Set<string>();ids.add(id);identities.set(key,ids);};
+ for(const r of data.records)if(r.nni)add(r.name,r.nni);
+ for(const r of data.cspIdentities||[])add(r.name,r.nni);
+ return events.map(e=>{
+  if(e.kind!=='admission'||e.approved||!e.selected||e.candidacy||e.extractionIssue||!validDate(e.effective)||!e.agency?.trim()||!e.job?.trim()||!Number.isInteger(e.gfAfter)||e.gfAfter!<1||e.gfAfter!>30)return e;
+  const name=cspNameKey(e.name);
+  const matches=odjs.flatMap(d=>d.events.filter(a=>a.kind==='admission'&&a.selected&&!a.candidacy&&cspNameKey(a.name)===name).map(a=>({d,a})));
+  if(!matches.length)return e;
+  const blocked=(problem:string)=>({...e,extractionIssue:'Admission ODJ/RD : '+problem});
+  if(matches.length!==1)return blocked('plusieurs admissions ODJ possibles ; vérifier le rapprochement.');
+  const {d,a}=matches[0];
+  const nnis=identities.get(name)||new Set<string>();
+  if(nnis.size>1)return blocked('plusieurs NNI possibles ; confirmer le NNI.');
+  if(a.extractionIssue||a.effective!==e.effective||a.gfAfter!==e.gfAfter||
+   !a.agency||!a.job||['agency','job','team','m3e'].some(k=>(e as any)[k]&&(a as any)[k]&&normalName((e as any)[k])!==normalName((a as any)[k]))||
+   (e.agentId&&a.agentId&&!e.agentId.startsWith('pending-csp-')&&!a.agentId.startsWith('pending-csp-')&&e.agentId!==a.agentId)||
+   (a.agentId&&!a.agentId.startsWith('pending-csp-')&&nnis.size===1&&!nnis.has(a.agentId))||
+   (e.agentId&&!e.agentId.startsWith('pending-csp-')&&nnis.size===1&&!nnis.has(e.agentId))||
+   (e.gfBefore!==undefined&&e.gfBefore!==e.gfAfter)||(a.gfBefore!==undefined&&a.gfBefore!==e.gfAfter)||
+   (e.nrAfter!==undefined&&a.nrAfter!==undefined&&e.nrAfter!==a.nrAfter)||
+   (e.nrBefore!==undefined&&a.nrBefore!==undefined&&e.nrBefore!==a.nrBefore)||
+   !!e.gfDelta||!!a.gfDelta||!!e.nrSteps||!!a.nrSteps)
+   return blocked('informations contradictoires ou incomplètes ; vérifier les deux bordereaux.');
+  const nr=e.nrAfter??a.nrAfter;
+  if(nr!==undefined&&(!Number.isInteger(nr)||nr<1||nr>999)||
+   (e.nrBefore!==undefined&&nr!==undefined&&e.nrBefore!==nr)||(a.nrBefore!==undefined&&nr!==undefined&&a.nrBefore!==nr))
+   return blocked('NR d’admission incohérent ; vérifier les deux bordereaux.');
+  const provisional=nnis.size===0&&(!e.agentId||e.agentId.startsWith('pending-csp-'))&&(!a.agentId||a.agentId.startsWith('pending-csp-'));
+  // An admission with no permanent identity is allowed only after the two
+  // documents match. Never derive a permanent NNI from the name.
+  const note='Admission confirmée par le RD ; données concordantes avec l’ODJ « '+d.name+' », page '+a.page+'.';
+  return {...e,...(provisional?{newAgent:true,identityPending:true,gfBefore:e.gfAfter}:{}),nrAfter:nr,
+   note:[e.note?.includes(note)?undefined:e.note,note].filter(Boolean).join(' · ').slice(0,500)};
+ });
+}
+
 // Fill a missing RD agency from exactly one matching candidature. Never
 // replace a stated destination or use a contradictory ODJ as evidence.
 function completeNominationAgencies(events:CspEvent[],date:string,documents:CspImport[],current?:{id:string;documentType:'rd'|'cr'}){
@@ -55,6 +97,7 @@ function completeNominationAgencies(events:CspEvent[],date:string,documents:CspI
 
 export function prepareCspDocuments(data:AgentData,events:CspEvent[],prior:CspImport[],date:string,documents:CspImport[]=[],current?:{id:string;name:string;documentType:'rd'|'cr';status?:string}):CspPreview[]{
  events=completeNominationAgencies(events,date,documents,current);
+ events=completeRdAdmissions(data,events,date,documents,current);
  const scoped=scopeCspPreparation(data,events,prior);data=scoped.data;prior=scoped.prior;
  // Keep the saved status: approved ODJ decisions may be the original evidence
  // for acknowledged RD rows. Opening a preview must not turn that ODJ into a
