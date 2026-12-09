@@ -13,7 +13,7 @@ const text=(items:CspTextItem[])=>items.filter(i=>i.str.trim()).sort((a,b)=>Math
 const date=(v:string)=>{const m=v.match(/\b(\d{2})\/(\d{2})\/(\d{4})\b/);const d=m?`${m[3]}-${m[2]}-${m[1]}`:'';return validDate(d)?d:'';};
 const cleanAgency=(v:string)=>v.replace(/^UNITE LOGISTIQUE MAINTENANCE\s*\/\s*/i,'').replace(/-\s+/g,'-').trim();
 
-function crTable(pg:CspPage){
+export function crTable(pg:CspPage){
  const found=cspNameHeader(pg.items);if(!found)return undefined;const {head,members}=found;
  const header=[...pg.items.filter(i=>!members.includes(i)&&i.str.trim()&&i.y>=Math.min(...members.map(m=>m.y))-12&&i.y<=Math.max(...members.map(m=>m.y))+12),head];
  const groups:{center:number;items:CspTextItem[]}[]=[];
@@ -22,15 +22,32 @@ function crTable(pg:CspPage){
  return {head,header,columns};
 }
 
-// ODJ tables print absolute situations, whereas the RD tables print increments.
+// Some RD documents use the same absolute before/after columns as ODJ.
+const oldGF=/^(?:ANCIEN GF|GF AVANT|GF INITIAL)$/;
+const newGF=/^(?:NOUVEAU GF|GF APRES|GF FINAL)$/;
+const oldNR=/^(?:ANCIEN NR|NR AVANT|NR INITIAL)$/;
+const newNR=/^(?:NOUVEAU NR|NR APRES|NR FINAL)$/;
+export function rdReclassementLayout(pg:CspPage){
+ const table=crTable(pg);if(!table)return undefined;
+ const {columns}=table;
+ const find=(pattern:RegExp)=>columns.find(c=>pattern.test(c.label));
+ const absolute=columns.some(c=>[oldGF,newGF,oldNR,newNR].some(p=>p.test(c.label)));
+ if(absolute)return {kind:'absolute' as const};
+ const countColumns=columns.filter(c=>/^(?:(?:NOMBRE|NB|GAIN) (?:DE )?GF(?: ACCORDES?| ATTRIBUES?| GAGNES?)?|GF (?:ACCORDES?| ATTRIBUES?| GAGNES?))$/.test(c.label));
+ const name=find(/^NOM PRENOM$/);
+ if(!name||countColumns.length!==1)return undefined;
+ return {kind:'relative' as const,name,count:countColumns[0],agency:find(/^(?:UM DUM|UM|DUM|LOCALISATION|AGENCE)$/),date:find(/^DATE D EFFET$/),bottom:Math.min(...table.header.map(i=>i.y))};
+}
+
+// ODJ tables usually print absolute situations, whereas the RD tables often print increments.
 // Locate columns by their headers instead of reusing the RD's fixed positions.
 export function extractCrPage(pg:CspPage,kind:CspKind,report:CspPageReport):CspEvent[]{
  const table=crTable(pg);if(!table){if(kind==='avancement')return unheadedAvancements(pg,report);report.status='unsupported';report.note='En-tête du tableau non reconnu.';return [];}
  const {head,header,columns}=table;
  const find=(pattern:RegExp,last=false)=>{const found=columns.filter(c=>pattern.test(c.label));return last?found.at(-1):found[0];};
  const nameCol=find(/^NOM PRENOM$/),dateCol=find(kind==='admission'?/^DATE DEBUT STAGE$/:kind==='titularisation'?/^DATE TITULARISATION$/:/^DATE D EFFET$/);
- const beforeGF=find(/^ANCIEN GF$/)||(kind==='mutation'?find(/^GF$/):undefined),afterGF=find(/^NOUVEAU GF$/)||(kind==='admission'||kind==='mutation'?find(/^GF$/,true):undefined);
- const beforeNR=find(/^ANCIEN NR$/)||(kind==='mutation'?find(/^NR$/):undefined),afterNR=find(/^NOUVEAU NR$/)||(['admission','mutation'].includes(kind)?find(/^NR$/,true):undefined);
+ const beforeGF=find(oldGF)||(kind==='mutation'?find(/^GF$/):undefined),afterGF=find(newGF)||(kind==='admission'||kind==='mutation'?find(/^GF$/,true):undefined);
+ const beforeNR=find(oldNR)||(kind==='mutation'?find(/^NR$/):undefined),afterNR=find(newNR)||(['admission','mutation'].includes(kind)?find(/^NR$/,true):undefined);
  const constantGF=find(/^GF$/);
  const inColumn=(i:CspTextItem,c?:Column)=>!!c&&center(i)>=c.left&&center(i)<c.right;
  const content=pg.items.filter(i=>i.str.trim()&&i.y<Math.min(...header.map(i=>i.y))-7&&i.y>pg.height*.07);

@@ -6,7 +6,7 @@ import {detectCspDocumentType} from './csp-document-type.ts';
 import {installPDFByteMethods} from '../../public/pdf-byte-compat.js';
 import {normalName} from './agents.ts';
 import {deduplicateCsp,validDate} from './csp.ts';
-import {extractCrPage,extractCrCandidates} from './csp-cr-extract.ts';
+import {extractCrPage,extractCrCandidates,rdReclassementLayout} from './csp-cr-extract.ts';
 import type {CspEvent,CspKind} from './csp.ts';
 export type CspTextItem={str:string;x:number;y:number;width:number;height:number};
 export type CspPage={page:number;width:number;height:number;items:CspTextItem[]};
@@ -25,10 +25,18 @@ export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd'){
   if(!kind){report.status=n.includes('LONGUE MALADIE')?'empty':'unsupported';report.note=n.includes('LONGUE MALADIE')?'Information collective : aucun changement individuel importé.':'Mise en page ou rubrique non reconnue : à examiner.';continue;}
   if(kind==='avancement'){const compact=extractBeneficiaryAdvancements(pg,report);if(compact!==undefined){events.push(...compact);continue;}}
   if(documentType==='cr'&&kind!=='nomination'){events.push(...extractCrPage(pg,kind,report));continue;}
+  const reclassementLayout=kind==='reclassement'&&documentType==='rd'?rdReclassementLayout(pg):undefined;
+  if(reclassementLayout?.kind==='absolute'){
+   const absoluteEvents=extractCrPage(pg,kind,report);
+   if(absoluteEvents.some(e=>e.extractionIssue)){report.status='unsupported';report.note='Reclassement RD avant/après reconnu : certaines valeurs restent à vérifier.';}
+   events.push(...absoluteEvents);continue;
+  }
+  const relative=reclassementLayout?.kind==='relative'?reclassementLayout:undefined;
   const head=cspNameHeader(pg.items)?.head;
   if(!head){if(kind==='avancement'){events.push(...unheadedAvancements(pg,report));continue;}report.status='unsupported';report.note='En-tête du tableau non reconnu.';continue;}
-  const headerY=head.y;
+  const headerY=relative?Math.min(head.y,relative.bottom):head.y;
   let cutoff=pg.width*(kind==='reclassement'?.35:kind==='avancement'?.32:kind==='mutation'?.18:kind==='nomination'?.255:.20);
+  if(relative)cutoff=relative.name.right;
   if(kind==='admission'){
    // Admission forms may reserve more than 20% of a portrait page for names.
    // Derive the boundary from the next printed column instead of truncating it.
@@ -67,11 +75,18 @@ export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd'){
   }
   for(let ix=0;ix<nameRows.length;ix++){
    const anchor=nameRows[ix];const hi=ix?(nameRows[ix-1].y+anchor.y)/2:headerY-7,lo=ix+1<nameRows.length?(anchor.y+nameRows[ix+1].y)/2:pg.height*.07;
-   const band=content.filter(i=>i.y<=hi&&i.y>lo);const text=textOf(band),name=anchor.text.replace(/\s+/g,' ').trim();const effective=iso(text);
+   const band=content.filter(i=>i.y<=hi&&i.y>lo);const text=textOf(band),name=anchor.text.replace(/\s+/g,' ').trim();const effective=iso(relative?.date?textOf(band.filter(i=>i.x+i.width/2>=relative.date!.left&&i.x+i.width/2<relative.date!.right)):text);
    const e:CspEvent={id:'p'+pg.page+'r'+ix,name,kind,effective,page:pg.page,selected:true};
    Object.assign(e,readCspRowAnnotations(pg,headerY,band));
    const cell=(left:number,right:number)=>textOf(band.filter(i=>(i.x+i.width/2)/pg.width>=left&&(i.x+i.width/2)/pg.width<right));
-   if(kind==='reclassement'||kind==='avancement'){
+   if(kind==='reclassement'&&relative){
+    const read=(col?:{left:number;right:number})=>col?textOf(band.filter(i=>i.x+i.width/2>=col.left&&i.x+i.width/2<col.right)):'';
+    e.agency=read(relative.agency).replace(/^UNITE LOGISTIQUE MAINTENANCE\s*\/\s*/i,'');
+    const printed=read(relative.count),match=printed.match(/^\+?\s*(\d{1,2})\s*(?:GF)?$/i);
+    const count=match?Number(match[1]):undefined;
+    if(count!==undefined&&count>=1&&count<=10)e.gfDelta=count;
+    else{e.extractionIssue='Nombre de GF de reclassement absent, illisible ou hors limites. Vérifier la ligne.';report.status='unsupported';report.note='Certaines lignes de reclassement restent à vérifier.';}
+   }else if(kind==='reclassement'||kind==='avancement'){
     e.agency=cell(kind==='reclassement'?.35:.32,kind==='reclassement'?.75:.70).replace(/^UNITE LOGISTIQUE MAINTENANCE\s*\/\s*/i,'');
     const val=cell(kind==='reclassement'?.75:.70,kind==='reclassement'?.835:.82).match(/\b\d+\b/);if(val){if(kind==='reclassement')e.gfDelta=+val[0];else e.nrSteps=+val[0];}
     if(!val)e.note='Nombre de GF/NR non reconnu : à renseigner.';
@@ -92,7 +107,7 @@ export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd'){
     e.gfDelta=/GF constant/i.test(aptitude)?0:Number(aptitude.match(/(\d+)\s*GF/i)?.[1])||undefined;
     e.note=[e.note,'Vérifier les situations avant/après ; le NR après doit être renseigné.'].filter(Boolean).join(' ');
    }
-   if(!effective){e.selected=false;e.note=[e.note,'Date d’effet non reconnue : à renseigner.'].filter(Boolean).join(' ');}
+   if(!effective){e.selected=false;e.note=[e.note,'Date d’effet non reconnue : à renseigner.'].filter(Boolean).join(' ');if(relative){report.status='unsupported';report.note='Certaines dates d’effet du reclassement restent à vérifier.';}}
    events.push(e);report.count++;
   }
  }

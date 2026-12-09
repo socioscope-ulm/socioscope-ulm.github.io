@@ -65,3 +65,23 @@ test('excluded dated ODJ movements can be restored without approving them or cha
  assert.throws(()=>restoreExcludedCsp(entries,['approved']));
  assert.throws(()=>restoreExcludedCsp(entries,['missing-date']));
 });
+
+test('RD reclassement reads shifted named increment columns, including split headings and an unreadable count',()=>{
+ const make=(count:string):CspPage=>({page:9,width:842,height:595,items:[
+  item('CSP du 24/03/2026',570,530,160),item('RECLASSEMENTS',40,480,200),
+  item('NOM PRENOM',60,420,100),item('UM/DUM',340,420,60),
+  item('NOMBRE',495,425,50),item('DE GF',505,413,30),item('DATE D’EFFET',680,420,80),
+  item('EXEMPLE CAMILLE',60,370,130),item('AGENCE FICTIVE',315,370,120),item(count,515,370,10),item('01/04/2026',690,370,60)
+ ]});
+ const r=extractCspPages([make('2')],'rd');assert.equal(r.events.length,1);assert.equal(r.events[0].name,'EXEMPLE CAMILLE');assert.equal(r.events[0].gfDelta,2);assert.equal(r.events[0].effective,'2026-04-01');assert.equal(r.events[0].agency,'AGENCE FICTIVE');assert.equal(r.events[0].nrAfter,undefined);assert.equal(r.reports[0].status,'read');
+ const missing=extractCspPages([make('—')],'rd');assert.equal(missing.events.length,1);assert.equal(missing.events[0].gfDelta,undefined);assert.ok(missing.events[0].extractionIssue);assert.equal(missing.reports[0].status,'unsupported');
+});
+test('RD with explicit GF/NR before and after uses absolute values and keeps inconsistent rows blocked',()=>{
+ const make=(after:string):CspPage=>({page:10,width:842,height:595,items:[
+  item('CSP du 24/03/2026',570,530,160),item('RECLASSEMENTS',40,480,200),
+  item('NOM PRENOM',60,420,100),item('GF AVANT',270,420,45),item('NR AVANT',365,420,45),item('GF APRES',460,420,45),item('NR APRES',555,420,45),item('DATE D’EFFET',690,420,80),
+  item('EXEMPLE CAMILLE',60,370,130),item('10',285,370,10),item('155',380,370,15),item('11',475,370,10),item(after,570,370,15),item('01/04/2026',700,370,60)
+ ]});
+ const r=extractCspPages([make('165')],'rd');assert.equal(r.events.length,1);const e=r.events[0];assert.equal(e.gfBefore,10);assert.equal(e.gfAfter,11);assert.equal(e.gfDelta,1);assert.equal(e.nrBefore,155);assert.equal(e.nrAfter,165);assert.equal(e.extractionIssue,undefined);
+ const bad=extractCspPages([make('170')],'rd');assert.ok(bad.events[0].extractionIssue);assert.equal(bad.reports[0].status,'unsupported');
+});
