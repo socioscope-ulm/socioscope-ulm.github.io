@@ -205,6 +205,20 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
     supportingDocument:odjProofForRd.get(doc.id+':'+e.id),justification});
   }
  }
+ // A later validated confirmation may only contain the already attained
+ // classification. Suppress its incomplete accounting row only if an earlier
+ // counted reclassement uniquely proves the same transition and no fields conflict.
+ const countedReclass=rows.filter(r=>r.source==='csp'&&r.kind==='reclassement'&&r.agentId&&r.nr===2&&Number.isInteger(r.beforeGF)&&r.afterGF===r.beforeGF!+1&&Number.isInteger(r.beforeNR)&&r.afterNR===r.beforeNR!+10);
+ const byId=new Map(documents.filter(d=>d.status==='validated'&&!d.manual).flatMap(d=>(d.events||[]).map(e=>[d.id+':'+e.id,e] as const)));
+ for(let i=rows.length-1;i>=0;i--){
+  const r=rows[i];
+  if(r.source!=='csp'||r.kind!=='reclassement'||r.nr!==null||!r.agentId)continue;
+  const e=byId.get(r.id);if(!e||e.gfDelta!==1)continue;
+  const matches=countedReclass.filter(c=>c.agentId===r.agentId&&c.effective===r.effective&&c.meetingDate<r.meetingDate&&e.recordedBefore?.gf===c.afterGF&&e.recordedBefore?.nr===c.afterNR&&
+   ([['gfBefore',c.beforeGF],['gfAfter',c.afterGF],['nrBefore',c.beforeNR],['nrAfter',c.afterNR],['nrSteps',2]] as const).every(([key,value])=>e[key]===undefined||e[key]===null||e[key]===value)&&
+   (e.recordedAfter?.gf===undefined||e.recordedAfter.gf===c.afterGF)&&(e.recordedAfter?.nr===undefined||e.recordedAfter.nr===c.afterNR));
+  if(new Set(matches.map(c=>JSON.stringify([c.beforeGF,c.afterGF,c.beforeNR,c.afterNR]))).size===1)rows.splice(i,1);
+ }
  rows.sort((a,b)=>a.effective.localeCompare(b.effective)||a.agency.localeCompare(b.agency,'fr')||a.name.localeCompare(b.name,'fr'));
  const counted=rows.filter(r=>r.nr!==null);
  const totalCsp=counted.filter(r=>r.source==='csp').reduce((s,r)=>s+r.nr!,0);
