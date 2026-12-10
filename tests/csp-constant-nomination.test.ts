@@ -28,10 +28,25 @@ test('the same RD award with a detailed location is recognized without counting 
  const result=projectCsp(data,acknowledged.map(d=>({...d,events:activeCspEvents(d.detail)})),'2026-10-01');assert.deepEqual(result.issues,[]);assert.equal(result.data.records.find(r=>r.source===CSP_SOURCE)?.nr,115);
 });
 
-test('a salary discrepancy still blocks without the exact approved award of this meeting',()=>{
+test('a salary discrepancy still blocks without the exact approved award',()=>{
  for(const bad of [{...award,approved:false},{...award,recordedAfter:{gf:7,nr:120}},{...award,effective:'2026-10-01'},{...award,agentId:'Z90124'},{...award,extractionIssue:'Incertain'}]){
   const p=preview({...odj,events:[bad,candidate]});assert.equal(p.state,'blocked');
  }
- assert.equal(constantNominationAdvancement(candidate,{...nomination,state:'ready',problem:'',before:{gf:7,nr:115},after:{gf:7,nr:115}},odj.date,[{...odj,date:'2026-06-02'}]),undefined);
+ assert.equal(constantNominationAdvancement(candidate,{...nomination,state:'ready',problem:'',before:{gf:7,nr:115},after:{gf:7,nr:115}},odj.date,[{...odj,date:'2026-06-02'}]),{before:110,after:115});
  assert.equal(preview(odj,{...candidate,nrBefore:105}).state,'blocked');
 });
+
+ test('a recovered candidature is acknowledged by the approved RD when an award from another CSP explains the older NR',()=>{
+ const doc=(d:CspImport)=>({...d,detail:{documentType:d.documentType,perEventValidation:true,events:d.events}});
+ const earlier=doc({...odj,id:'earlier',date:'2026-03-05',events:[award]});
+ const target=doc({...odj,status:'review',events:[candidate]});
+ const source=doc(rd);
+ const matched=acknowledgeCspDecisions([earlier,target,source])[1].detail.events[0];
+ assert.equal(matched.approved,true);assert.equal(matched.acknowledgedByDocument?.id,'rd');assert.equal(matched.nrBefore,110);assert.equal(matched.recordedAfter?.nr,115);
+ assert.equal(activeCspEvents({events:[matched],perEventValidation:true}).length,0);
+ for(const invalid of [{...award,approved:false},{...award,effective:'2026-10-01'},{...award,agentId:'Z90124'},{...award,recordedAfter:{gf:7,nr:120}}]){
+  const invalidDoc={...earlier,detail:{...earlier.detail,events:[invalid]}};
+  assert.equal(acknowledgeCspDecisions([invalidDoc,target,source])[1].detail.events[0].approved,undefined);
+ }
+ assert.equal(acknowledgeCspDecisions([target,source])[0].detail.events[0].approved,undefined);
+ });

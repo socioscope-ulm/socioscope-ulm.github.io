@@ -1,3 +1,4 @@
+import {constantNominationAdvancement} from './csp-constant-nomination.ts';
 import {reclassementAdvancement} from './csp-reclassement-advancement.ts';
 import {reclassementEvent} from './csp-reclassement-reference.ts';
 import {cumulativeNomination} from './csp-cumulative.ts';
@@ -16,7 +17,7 @@ const acknowledgement=(e:CspEvent)=>e.acknowledgedByDocument||e.acknowledgedByRD
 const rdNameKey=(date:string,e:CspEvent)=>JSON.stringify([date,cspNameKey(e.name),e.kind]);
 // Recognition of an ODJ by an already approved RD is display-only.
 // The original ODJ row stays untouched, including its notes and audit trail.
-function odjConfirmedByRd<T extends Document>(row:T,e:CspEvent,verified:Map<string,{row:T;event:CspEvent}[]>):CspEvent|undefined{
+function odjConfirmedByRd<T extends Document>(row:T,e:CspEvent,verified:Map<string,{row:T;event:CspEvent}[]>,rows:T[]):CspEvent|undefined{
  if(type(row)!=='cr'||!['review','validated'].includes(row.status)||!e.selected||e.approved||cspExtractionIssue(e)||e.nonRetained||e.nonRetainedByRD)return;
  if(!e.candidacy&&e.kind!=='admission')return;
  const candidates=(verified.get(rdNameKey(row.date,e))||[]).filter(({event:rd})=>!e.candidacy||rd.reference===e.reference);
@@ -30,7 +31,14 @@ function odjConfirmedByRd<T extends Document>(row:T,e:CspEvent,verified:Map<stri
   if(e.kind!=='nomination'||!e.reference||!validDate(rd.effective)||e.effective!==''&&e.effective!==rd.effective||e.gfBefore===undefined||e.nrBefore===undefined)return;
   const gfBefore=rd.gfBefore??rd.recordedBefore?.gf??(rd.gfDelta===0?rd.recordedAfter?.gf:undefined);
   const nrBefore=rd.nrBefore??rd.recordedBefore?.nr??(rd.gfDelta===0&&!cspNRSteps(rd)?rd.recordedAfter?.nr:undefined);
-  if(gfBefore!==e.gfBefore||nrBefore!==e.nrBefore)return;
+  if(gfBefore!==e.gfBefore)return;
+  if(nrBefore!==e.nrBefore){
+   // A confirmed RD at constant GF/NR can retain a salary award from another meeting.
+   // Preserve the original candidature and never replay the nomination or award.
+   if(!rd.approved||rd.newAgent||!e.agentId||!rd.recordedBefore||!rd.recordedAfter||nrBefore!==rd.recordedBefore.nr||gfBefore!==rd.recordedBefore.gf||
+    !constantNominationAdvancement(e,{...rd,state:'ready',problem:'',before:rd.recordedBefore,after:rd.recordedAfter},row.date,
+     rows.filter(d=>d.date!==row.date).map(d=>({id:d.id,name:d.name,date:d.date,status:d.status,documentType:type(d),events:d.detail.events||[]}))))return;
+  }
  }else{
   if(rd.kind!=='admission'||rd.newAgent!==true||!validDate(e.effective)||e.effective!==rd.effective||e.gfAfter===undefined||e.gfAfter!==(rd.gfAfter??rd.recordedAfter?.gf))return;
   if(e.nrAfter!==undefined&&e.nrAfter!==(rd.nrAfter??rd.recordedAfter?.nr))return;
@@ -141,7 +149,7 @@ export function acknowledgeCspDecisions<T extends Document>(rows:T[]):T[]{
  }
  return resolveNominationOutcomes(rows.map(row=>({...row,detail:{...row.detail,events:(row.detail.events||[]).map(original=>{
   const e=clear(original);
-  const linked=odjConfirmedByRd(row,e,verified)||rdAdmissionConfirmedByOdj(row,e,admissions);
+  const linked=odjConfirmedByRd(row,e,verified,rows)||rdAdmissionConfirmedByOdj(row,e,admissions);
   if(linked)return linked;
   if(!['review','validated'].includes(row.status)||row.status==='validated'&&!row.detail.perEventValidation||e.approved||!eligible(e))return e;
   const candidates=(confirmed.get(key(row.date,e))||[]).filter(m=>m.row.id!==row.id&&type(m.row)!==type(row));

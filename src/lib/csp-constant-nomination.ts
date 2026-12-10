@@ -3,14 +3,14 @@ import {cspNameKey} from './csp-rup.ts';
 import type {CspEvent,CspImport,CspPreview} from './csp.ts';
 // A GF/NR-constant appointment preserves a separately approved salary award.
 // The candidature may quote the salary before that award. Accept the older
-// observation only when this meeting contains an exact, unique approved chain.
-export function constantNominationAdvancement(candidate:CspEvent,nomination:CspPreview,date:string,documents:CspImport[]){
+// observation only when an exact, unique approved chain exists, including other meetings.
+export function constantNominationAdvancement(candidate:CspEvent,nomination:CspPreview,_date:string,documents:CspImport[]){
  if(!candidate.candidacy||!candidate.agentId||candidate.agentId!==nomination.agentId||cspNameKey(candidate.name)!==cspNameKey(nomination.name)||
   nomination.gfDelta!==0||cspNRSteps(nomination)||candidate.gfBefore===undefined||candidate.nrBefore===undefined)return;
  const before=nomination.before,after=nomination.after;
  if(before?.gf===undefined||before.nr===undefined||after?.gf!==before.gf||after.nr!==before.nr||candidate.gfBefore!==before.gf||candidate.nrBefore>=before.nr)return;
  const proofs=new Map<string,CspEvent>();
- for(const doc of documents.filter(d=>d.status==='validated'&&d.date===date))for(const e of doc.events){
+ for(const doc of documents.filter(d=>d.status==='validated'))for(const e of doc.events){
   if(!e.selected||!e.approved||e.candidacy||e.acknowledgedByDocument||e.acknowledgedByRD||cspExtractionIssue(e)||
    !['avancement','mesure'].includes(e.kind)||e.agentId!==candidate.agentId||cspNameKey(e.name)!==cspNameKey(candidate.name)||e.gfDelta||e.effective>nomination.effective)continue;
   const a=e.recordedBefore,b=e.recordedAfter,steps=cspNRSteps(e);
