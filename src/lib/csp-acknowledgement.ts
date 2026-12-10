@@ -100,6 +100,29 @@ function identical(target:CspEvent,source:CspEvent){
  return true;
 }
 
+// A retroactive salary award can explain the constant NR of a recovered ODJ.
+// Require the same confirmed mutation and an independently approved salary chain.
+function retroMutationMatches<T extends Document>(target: CspEvent, source: CspEvent, meetingDate: string, rows: T[], identical: (a:CspEvent,b:CspEvent)=>boolean, eligible: (e:CspEvent)=>boolean, acknowledgement: (e:CspEvent)=>unknown, nameKey: (name:string)=>string, steps: (e:CspEvent)=>number|undefined){
+ if(target.kind!=='mutation'||source.kind!=='mutation'||target.newAgent||source.newAgent||target.gfDelta!==0||source.gfDelta!==0||steps(target)||steps(source))return false;
+ const gf=target.gfBefore,start=target.nrBefore,end=source.recordedBefore?.nr;
+ if(!Number.isInteger(gf)||!Number.isInteger(start)||!Number.isInteger(end)||target.gfAfter!==gf||target.nrAfter!==start||source.recordedBefore?.gf!==gf||source.recordedAfter?.gf!==gf||source.recordedAfter?.nr!==end||end!<=start!||(end!-start!)%5!==0)return false;
+ if(!identical({...target,nrBefore:end!,nrAfter:end!},source))return false;
+ const edges=new Map<number,Set<number>>();
+ for(const row of rows){
+  if(row.status!=='validated'||row.date<=meetingDate)continue;
+  for(const event of row.detail.events||[]){
+   if(!event.approved||!eligible(event)||acknowledgement(event)||!['avancement','mesure'].includes(event.kind)||event.agentId!==target.agentId||nameKey(event.name)!==nameKey(target.name)||event.effective!==target.effective||event.gfDelta)continue;
+   const before=event.recordedBefore,after=event.recordedAfter;
+   if(before?.gf!==gf||after?.gf!==gf||!Number.isInteger(before?.nr)||!Number.isInteger(after?.nr)||after.nr!<=before.nr||(after.nr-before.nr)%5!==0||before.nrProvisional===true&&event.nrBefore!==undefined&&event.nrBefore!==before.nr)continue;
+   if((event.gfBefore!==undefined&&event.gfBefore!==gf)||(event.gfAfter!==undefined&&event.gfAfter!==gf)||(event.nrBefore!==undefined&&event.nrBefore!==before.nr)||(event.nrAfter!==undefined&&event.nrAfter!==after.nr)||(steps(event)!==undefined&&steps(event)*5!==after.nr-before.nr))continue;
+   const next=edges.get(before.nr)||new Set();next.add(after.nr);edges.set(before.nr,next);
+  }
+ }
+ let cursor=start!;
+ while(cursor<end!){const next=edges.get(cursor);if(!next||next.size!==1)return false;const value=Array.from(next)[0];if(value<=cursor||value>end!)return false;cursor=value;}
+ return cursor===end;
+}
+
 // Recomputed from original approvals on every read. An acknowledgement can
 // never approve another document or publish a second career movement.
 export function acknowledgeCspDecisions<T extends Document>(rows:T[]):T[]{
@@ -122,8 +145,9 @@ export function acknowledgeCspDecisions<T extends Document>(rows:T[]):T[]{
   if(linked)return linked;
   if(!['review','validated'].includes(row.status)||row.status==='validated'&&!row.detail.perEventValidation||e.approved||!eligible(e))return e;
   const candidates=(confirmed.get(key(row.date,e))||[]).filter(m=>m.row.id!==row.id&&type(m.row)!==type(row));
-  const cumulative=candidates.map(m=>identical(e,m.event)?undefined:cumulativeNomination(e,row.detail.events||[],{status:m.row.status,documentType:type(m.row),events:m.row.detail.events||[]})||reclassementAdvancement(e,m.event,row.date,rows));
-  if(!candidates.length||e.kind==='titularisation'&&dates.get(identity(row.date,e))?.size!==1||candidates.some((m,i)=>!identical(e,m.event)&&!(cumulative[i]?.advance.id===m.event.id)))return e;
+  const matches=candidates.map(m=>identical(e,m.event)||(type(row)==='cr'&&type(m.row)==='rd'&&retroMutationMatches(e,m.event,row.date,rows,identical,eligible,acknowledgement,cspNameKey,cspNRSteps)));
+  const cumulative=candidates.map((m,i)=>matches[i]?undefined:cumulativeNomination(e,row.detail.events||[],{status:m.row.status,documentType:type(m.row),events:m.row.detail.events||[]})||reclassementAdvancement(e,m.event,row.date,rows));
+  if(!candidates.length||e.kind==='titularisation'&&dates.get(identity(row.date,e))?.size!==1||candidates.some((m,i)=>!matches[i]&&!(cumulative[i]?.advance.id===m.event.id)))return e;
   const signatures=new Set(candidates.map(m=>JSON.stringify(facts(m.event))));if(signatures.size!==1)return e;
   const match=candidates[0];
   const proof:CspAcknowledgement={id:match.row.id,eventId:match.event.id,name:match.row.name,page:match.event.page,documentType:type(match.row),...(cumulative[0]?{cumulative:true,...('kind' in cumulative[0]?{cumulativeKind:cumulative[0].kind}:{})}:{})};
