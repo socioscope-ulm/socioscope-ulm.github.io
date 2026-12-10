@@ -36,20 +36,21 @@ export function cspPrintedUnit(pg:CspPage):{unit:string;scope:'ulm'|'outside'|'u
  return {unit:'',scope:'unknown'};
 }
 
-export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd'){
+export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd',strictHeadings=false){
  const events:CspEvent[]=[],reports:CspPageReport[]=[];const meetingDates=new Set<string>();
  const scopes=new Map(pages.map(pg=>[pg.page,cspPrintedUnit(pg)]));
- const mixed=[...scopes.values()].some(s=>s.scope==='outside');
- const explicitForeign=(v:string)=>/\b(?:CNPE|CLE NUCLEAIRE|EDF HYDRO|HYDRO ALPES|HYDRO MAINTENANCE|DIR STANDARDS INTEGR|DIR TECHNIQUE|RESSOURCES EDVANCE|CENTRE INGENIERIE HYDRAULIQUE|UNITE INGENIERIE EXPLOITATION|EPR2|EPR 2)\b/.test(normalName(v));
+ const titled=strictHeadings||[...scopes.values()].some(s=>s.scope!=='unknown');
  for(const pg of pages){
   const rows=lines(pg.items),all=rows.map(r=>r.text).join('\n'),n=normalName(all);const header=rows.filter(r=>r.y>pg.height*.8).map(r=>r.text).join(' ');const md=iso(header);if(md)meetingDates.add(md);
   let kind:CspKind|undefined;
   if(n.includes('NOMINATIONS AUX POSTES VACANTS'))kind='nomination';else if(n.includes('ADMISSION AU STAGE'))kind='admission';else if(n.includes('TITULARISATION'))kind='titularisation';else if(n.includes('MUTATION D OFFICE'))kind='mutation';else if(n.includes('RECLASSEMENT'))kind='reclassement';else if(n.includes('AVANCEMENT A TITRE POSTHUME'))kind='posthume';else if(n.includes('MESURES SALARIALES'))kind='mesure';else if(/\bAVANCEMENTS? AU CHOIX\b/.test(n)&&!n.includes('LONGUE MALADIE'))kind='avancement';
   const report:CspPageReport={page:pg.page,section:kind||'Autre rubrique',count:0,status:'read',note:''};reports.push(report);
   const scope=scopes.get(pg.page);
-  const transfer=kind==='mutation';
-  if(scope?.scope==='outside'&&!transfer){
+  if(scope?.scope==='outside'){
    report.status='empty';report.note='Bordereau hors périmètre ULM — '+scope.unit+' ; aucune situation extraite.';continue;
+  }
+  if(titled&&scope?.scope!=='ulm'){
+   report.status='unsupported';report.note='Périmètre ULM : en-tête d’unité non reconnu ; page non extraite, vérifier le titre du bordereau.';continue;
   }
   if(documentType==='cr'&&n.includes('BORDEREAU DES CANDIDATS')){events.push(...extractCrCandidates(pg,report));continue;}
   if(!kind){report.status=n.includes('LONGUE MALADIE')?'empty':'unsupported';report.note=n.includes('LONGUE MALADIE')?'Information collective : aucun changement individuel importé.':'Mise en page ou rubrique non reconnue : à examiner.';continue;}
@@ -142,31 +143,12 @@ export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd'){
    events.push(e);report.count++;
   }
  }
- // The unit of the slip or vacancy determines scope, never candidate identity.
- // For mutations only, an explicit origin/destination can establish ULM scope.
+ // Scope is decided exclusively from the printed heading, before extracting names.
  for(const report of reports){
   const scope=scopes.get(report.page);
-  const rows=events.filter(e=>e.page===report.page);
-  if(!rows.length){
-   if(scope?.scope==='ulm'&&report.section==='Candidatures'&&report.status==='empty'&&report.note.includes('Aucun candidat'))report.note='Poste ULM sans candidat : aucun mouvement individuel.';
-   continue;
-  }
-  const rejected=new Set<string>();let uncertain=0;
-  for(const e of rows){
-   if(scope?.unit)e.scopeUnit=scope.unit.slice(0,500);
-   if(scope?.scope==='ulm')continue;
-   const related=e.kind==='nomination'?[e.agency,e.scopeUnit].some(v=>ulmHeading(v||'')):
-    e.kind==='mutation'?[e.agency,e.location,e.scopeOrigin,e.scopeUnit].some(v=>ulmHeading(v||'')):
-    [e.agency,e.scopeUnit].some(v=>ulmHeading(v||''));
-   if(related)continue;
-   if(scope?.scope==='outside'){rejected.add(e.id);continue;}
-   if(mixed){rejected.add(e.id);if(!explicitForeign(e.agency||''))uncertain++;}
-  }
-  if(rejected.size){for(let i=events.length-1;i>=0;i--)if(events[i].page===report.page&&rejected.has(events[i].id))events.splice(i,1);}
-  report.count=rows.length-rejected.size;
-  if(uncertain){report.status='unsupported';report.note='Périmètre ULM : en-tête d’unité non reconnu ; '+uncertain+' ligne(s) non importée(s), vérifier le bordereau original.';}
-  else if(!report.count&&rejected.size){report.status='empty';report.note='Bordereau hors périmètre ULM — '+(scope?.unit||'unité extérieure');}
-  else if(mixed&&scope?.scope==='unknown')report.note=[report.note,'Périmètre ULM : en-tête d’unité non reconnu ; rattachement explicite dans le tableau.'].filter(Boolean).join(' ');
+  if(scope?.scope!=='ulm')continue;
+  for(const e of events)if(e.page===report.page)e.scopeUnit=scope.unit.slice(0,500);
+  if(report.section==='Candidatures'&&report.status==='empty'&&report.note.includes('Aucun candidat'))report.note='Poste ULM sans candidat : aucun mouvement individuel.';
  }
  const unique=deduplicateCsp(events);return {date:meetingDates.size===1?[...meetingDates][0]:'',events:unique,reports,rawCount:events.length,duplicates:events.length-unique.length};
 }
@@ -174,7 +156,7 @@ export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd'){
 export function analyzeCspDocument(pages:CspPage[],filename:string,override?:'rd'|'cr'){
  const detection=detectCspDocumentType(pages,filename),documentType=override||detection.documentType;
  if(!documentType)return {date:extractCspPages(pages,'rd').date,events:[] as CspEvent[],reports:[] as CspPageReport[],rawCount:0,duplicates:0,documentType:undefined,detection,pages};
- const result=extractCspPages(pages,documentType);
+ const result=extractCspPages(pages,documentType,documentType==='cr');
  if(!result.events.length&&result.reports.some(r=>r.note.startsWith('Bordereau hors périmètre ULM'))&&result.reports.every(r=>r.status==='empty'))throw Error('Aucune situation ULM détectée : les bordereaux identifiés sont hors périmètre. Aucun mouvement importé.');
  if(!result.events.length){if(!override)return {...result,documentType:undefined,detection:{needsConfirmation:true,reason:'Aucune décision reconnue avec le type détecté. Confirmer ODJ ou RD et vérifier que le PDF contient du texte.'},pages};throw Error('Aucune décision reconnue. Vérifier le type de document et utiliser un PDF avec texte.');}
  return {...result,documentType,detection,pages};
