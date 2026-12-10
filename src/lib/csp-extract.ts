@@ -47,7 +47,7 @@ export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd'){
   if(n.includes('NOMINATIONS AUX POSTES VACANTS'))kind='nomination';else if(n.includes('ADMISSION AU STAGE'))kind='admission';else if(n.includes('TITULARISATION'))kind='titularisation';else if(n.includes('MUTATION D OFFICE'))kind='mutation';else if(n.includes('RECLASSEMENT'))kind='reclassement';else if(n.includes('AVANCEMENT A TITRE POSTHUME'))kind='posthume';else if(n.includes('MESURES SALARIALES'))kind='mesure';else if(/\bAVANCEMENTS? AU CHOIX\b/.test(n)&&!n.includes('LONGUE MALADIE'))kind='avancement';
   const report:CspPageReport={page:pg.page,section:kind||'Autre rubrique',count:0,status:'read',note:''};reports.push(report);
   const scope=scopes.get(pg.page);
-  const transfer=kind==='mutation'||kind==='nomination'||n.includes('BORDEREAU DES CANDIDATS');
+  const transfer=kind==='mutation';
   if(scope?.scope==='outside'&&!transfer){
    report.status='empty';report.note='Bordereau hors périmètre ULM — '+scope.unit+' ; aucune situation extraite.';continue;
   }
@@ -142,36 +142,31 @@ export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd'){
    events.push(e);report.count++;
   }
  }
- // The printed unit has priority. A foreign vacancy or transfer is
- // retained only if its origin/destination explicitly concerns ULM.
- // Unknown scopes are sent to the server for historical identity checking.
+ // The unit of the slip or vacancy determines scope, never candidate identity.
+ // For mutations only, an explicit origin/destination can establish ULM scope.
  for(const report of reports){
   const scope=scopes.get(report.page);
   const rows=events.filter(e=>e.page===report.page);
-  if(!rows.length)continue;
-  const rejected=new Set<string>();
+  if(!rows.length){
+   if(scope?.scope==='ulm'&&report.section==='Candidatures'&&report.status==='empty'&&report.note.includes('Aucun candidat'))report.note='Poste ULM sans candidat : aucun mouvement individuel.';
+   continue;
+  }
+  const rejected=new Set<string>();let uncertain=0;
   for(const e of rows){
    if(scope?.unit)e.scopeUnit=scope.unit.slice(0,500);
    if(scope?.scope==='ulm')continue;
-   const related=[e.agency,e.location,e.scopeOrigin,e.scopeUnit].some(v=>ulmHeading(v||''));
+   const related=e.kind==='nomination'?[e.agency,e.scopeUnit].some(v=>ulmHeading(v||'')):
+    e.kind==='mutation'?[e.agency,e.location,e.scopeOrigin,e.scopeUnit].some(v=>ulmHeading(v||'')):
+    [e.agency,e.scopeUnit].some(v=>ulmHeading(v||''));
    if(related)continue;
-   if(scope?.scope==='outside'){
-    // Keep a candidate only if its printed origin is ULM; uncertain
-    // missing origins are left to the server rather than assumed foreign.
-    if(e.kind==='nomination'&&e.scopeOrigin?.trim()||e.kind==='mutation'&&e.scopeOrigin?.trim()){
-     rejected.add(e.id);continue;
-    }
-   }
-   if(mixed&&scope?.scope==='unknown'&&e.kind==='admission'&&explicitForeign(e.agency||'')){rejected.add(e.id);continue;}
-   if(mixed){
-    e.scopeUnit=e.scopeUnit||'';
-    e.note=[e.note,'Périmètre ULM à confirmer par le RUP.'].filter(Boolean).join(' ').slice(0,500);
-   }
+   if(scope?.scope==='outside'){rejected.add(e.id);continue;}
+   if(mixed){rejected.add(e.id);if(!explicitForeign(e.agency||''))uncertain++;}
   }
   if(rejected.size){for(let i=events.length-1;i>=0;i--)if(events[i].page===report.page&&rejected.has(events[i].id))events.splice(i,1);}
   report.count=rows.length-rejected.size;
-  if(!report.count&&rejected.size){report.status='empty';report.note='Bordereau hors périmètre ULM — '+(scope?.unit||'origine et destination hors ULM');}
-  else if(mixed&&scope?.scope==='unknown')report.note=[report.note,'Périmètre ULM : en-tête d’unité non reconnu ; vérifier le rattachement.'].filter(Boolean).join(' ');
+  if(uncertain){report.status='unsupported';report.note='Périmètre ULM : en-tête d’unité non reconnu ; '+uncertain+' ligne(s) non importée(s), vérifier le bordereau original.';}
+  else if(!report.count&&rejected.size){report.status='empty';report.note='Bordereau hors périmètre ULM — '+(scope?.unit||'unité extérieure');}
+  else if(mixed&&scope?.scope==='unknown')report.note=[report.note,'Périmètre ULM : en-tête d’unité non reconnu ; rattachement explicite dans le tableau.'].filter(Boolean).join(' ');
  }
  const unique=deduplicateCsp(events);return {date:meetingDates.size===1?[...meetingDates][0]:'',events:unique,reports,rawCount:events.length,duplicates:events.length-unique.length};
 }
