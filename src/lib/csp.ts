@@ -9,7 +9,7 @@ export const CSP_SOURCE='csp-current';
 export const cspKinds={admission:'Admission au stage',titularisation:'Titularisation',mutation:'Mutation d’office',reclassement:'Reclassement',avancement:'Avancement au choix',posthume:'Avancement à titre posthume',mesure:'Mesure salariale',nomination:'Nomination'};
 export type CspKind=keyof typeof cspKinds;
 export type CspSalaryReference={nni:string;gf:number;nr:number;nrAfter:number;steps:number;effective:string;agency?:string;rup:{source:string;date:string};cr:{id:string;name:string;eventId:string;page:number};rd?:{id:string;name:string;eventId:string;page:number}};
-export type CspNominationReference={nni:string;gf:number;nr:number;effective:string;meetingDate:string;reference:string;gfDelta:number;arrivalConfirmed:boolean;rup?:{source:string;date:string};cr:{id:string;name:string;eventId:string;page:number};rd:{id:string;name:string;eventId:string;page:number}};
+export type CspNominationReference={nni:string;gf:number;nr:number;effective:string;meetingDate:string;reference:string;gfDelta:number;arrivalConfirmed:boolean;automaticNR?:boolean;rup?:{source:string;date:string};cr:{id:string;name:string;eventId:string;page:number};rd:{id:string;name:string;eventId:string;page:number}};
 export type CspReclassementReference={nni:string;effective:string;meetingDate:string;gfBefore:number;gfAfter:number;nrBefore:number;nrAfter:number;gfDelta:number;cr:{id:string;name:string;eventId:string;page:number};rd:{id:string;name:string;eventId:string;page:number}};
 export type CspSalaryChecks={references:Map<string,CspSalaryReference>;problems:Map<string,string>;nominationReferences?:Map<string,CspNominationReference>;reclassementReferences?:Map<string,CspReclassementReference>};
 export type CspAcknowledgement={id:string;eventId:string;name:string;page:number;documentType:'cr'|'rd';cumulative?:boolean;cumulativeKind?:'reclassement'};
@@ -109,7 +109,7 @@ export function validateCspEvent(e:any):e is CspEvent {
 export function latestAnnual(data:AgentData,asOf='2100-12-31'){const candidates=data.sources.filter(s=>!s.kind?.startsWith('csp')&&s.status!=='review'&&!s.status?.startsWith('disabled')&&s.date<=asOf);const complete=candidates.filter(s=>s.primary);return (complete.length?complete:candidates.filter(s=>s.status==='validated')).sort((a,b)=>b.date.localeCompare(a.date)||Number(formattedSnapshot(b))-Number(formattedSnapshot(a))||a.id.localeCompare(b.id))[0];}
 // Fixed award for an internal nomination: one or two GF both give two NR
 // steps (+10), only when the document has no explicit NR instruction.
-function nominationNRSteps(e:CspEvent,row:Partial<AgentRecord>|undefined){return e.kind==='nomination'&&!e.candidacy&&[1,2].includes(e.gfDelta??0)&&!!row&&row.gf!==undefined&&row.nr!==undefined&&e.nrAfter===undefined&&e.nrSteps===undefined&&!e.nrConfirmed?2:undefined;}
+function nominationNRSteps(e:CspEvent,row:Partial<AgentRecord>|undefined){return e.kind==='nomination'&&!e.candidacy&&[1,2].includes(e.gfDelta??0)&&((!!row&&row.gf!==undefined&&row.nr!==undefined)||(!row&&e.nominationReference?.arrivalConfirmed&&e.nominationReference.automaticNR===true&&e.gfBefore!==undefined&&e.nrBefore!==undefined))&&e.nrAfter===undefined&&e.nrSteps===undefined&&!e.nrConfirmed?2:undefined;}
 // An administrative transfer may quote the salary before a separate award.
 // Accept that reference only when the preceding applied salary chain proves it;
 // the transfer always retains the current salary, never the quoted old NR.
@@ -169,7 +169,7 @@ function applyEvent(row:AgentRecord|undefined,e:CspEvent,salaryHistory:AgentReco
  if(nr!==undefined){after.nr=nr;if(row?.nr!==nr){after.nrDate=e.effective;after.nrYears=0;}}
  if(['admission','mutation','nomination'].includes(e.kind)){if(e.agency)after.agency=e.agency;if(e.job){if(row?.job&&normalName(row.job)!==normalName(e.job)&&!e.m3e)delete after.m3e;after.job=e.job;}if(e.team)after.team=e.team;if(e.m3e)after.m3e=e.m3e;}
  if(e.kind==='nomination'&&e.gfDelta===0&&e.nrAfter===undefined&&e.nrSteps===undefined&&!e.nrConfirmed&&nr!==undefined)after.nrProvisional=true;
- if(e.nrAfter!==undefined||e.nrSteps!==undefined||e.nrConfirmed)delete after.nrProvisional;
+ if(e.nrAfter!==undefined||e.nrSteps!==undefined||e.nrConfirmed||nrSteps&&e.kind==='nomination')delete after.nrProvisional;
  if(e.kind==='titularisation')after.presence='Titulaire';
  if(!row||e.kind==='mutation'&&e.newAgent){after.entryUnit=e.effective;if(e.kind==='admission')after.presence='Stagiaire';}
  return {row:after,problem:''};

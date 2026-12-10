@@ -48,3 +48,14 @@ test('contradictory or disabled documentary evidence stays blocked and invalidat
  for(const source of [{...odj,status:'disabled:validated'},{...odj,events:[{...candidate,nrBefore:160}]}]){const p=projectCsp(data,[source,published],'2026-10-01');assert.equal(p.issues.length,1);assert.equal(p.data.records.length,0);}
  assert.equal(preserveApproved([{...retained,nominationReference:preview().nominationReference}],[],false)[0].nominationReference,undefined);
 });
+
+ test('a retained arriving candidate with corroborating ODJ GF target or publication range gets the two NR award',()=>{
+ const gain={...retained,gfDelta:1};
+ for(const c of [{...candidate,gfAfter:11},{...candidate,m3e:'1012'}]){
+  const source={...odj,events:[c]},rdGain={...rd,events:[gain]};
+  const p=preview(data,gain,[source,rdGain]);assert.equal(p.state,'ready',p.problem);assert.equal(p.after?.gf,11);assert.equal(p.after?.nr,165);assert.equal(p.nominationReference?.automaticNR,true);
+  const approved={...rdGain,status:'validated',events:[{...cspResolvedEvent(gain,p),approved:true,recordedBefore:p.before,recordedAfter:p.after}]};
+  const output=projectCsp(data,[source,approved],'2026-10-01');assert.deepEqual(output.issues,[]);assert.equal(output.data.records.find(r=>r.source===CSP_SOURCE)?.nr,165);
+ }
+ for(const c of [{...candidate,gfAfter:12},{...candidate,m3e:'1214'}])assert.equal(preview(data,gain,[{...odj,events:[c]},{...rd,events:[gain]}]).state,'blocked');
+ });

@@ -137,7 +137,7 @@ export function prepareCspDocuments(data:AgentData,events:CspEvent[],prior:CspIm
  const nominations=nominationReferenceChecks(data,events,date,evidence);
  checks.nominationReferences=nominations.references;
  for(const p of initial){
-  if(p.before?.gf!==undefined&&p.before?.nr!==undefined){nominations.references.delete(p.id);nominations.problems.delete(p.id);continue;}
+  if(p.before?.gf!==undefined&&p.before?.nr!==undefined){nominations.references.delete(p.id);if(!nominations.problems.get(p.id)?.includes('classement cible explicite'))nominations.problems.delete(p.id);continue;}
   const ref=nominations.references.get(p.id);if(!ref)continue;
   if(p.before?.gf!==undefined&&p.before.gf!==ref.gf||p.before?.nr!==undefined&&p.before.nr!==ref.nr)checks.problems.set(p.id,'Nomination : la situation connue contredit les GF/NR du candidat dans l’ODJ.');
  }

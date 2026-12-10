@@ -135,6 +135,7 @@ export function extractCrCandidates(pg:CspPage,report:CspPageReport):CspEvent[]{
  const gfRange=valueAfter('GF DE PUBLICATION').match(/^\s*\d+(?:\s*-\s*\d+)+/)?.[0].match(/\d+/g)?.map(Number)||[];
  const m3e=gfRange.length>1?String(Math.min(...gfRange)).padStart(2,'0')+String(Math.max(...gfRange)).padStart(2,'0'):undefined;
  const nameCol=find('NOM PRENOM'),gfCol=find('GF'),nrCol=find('NR');
+ const targetGF=columns.find(c=>newGF.test(c.label)),targetNR=columns.find(c=>newNR.test(c.label)),aptitude=find('APTITUDE');
  const content=pg.items.filter(i=>i.str.trim()&&i.y<Math.min(...header.map(i=>i.y))-7&&i.y>pg.height*.07);
  const anchors=content.filter(i=>inColumn(i,nrCol)&&/^\d{1,3}$/.test(i.str.trim())).map(i=>i.y);
  if(!anchors.length)anchors.push(...content.filter(i=>inColumn(i,nameCol)).map(i=>i.y));
@@ -144,7 +145,8 @@ export function extractCrCandidates(pg:CspPage,report:CspPageReport):CspEvent[]{
   const band=content.filter(i=>i.y<hi&&i.y>lo),cell=(c?:Column)=>text(band.filter(i=>inColumn(i,c)));
   const name=cell(nameCol);if(!name||/PAS DE CANDIDAT/.test(normalName(name)))continue;
   const gf=cell(gfCol),nr=cell(nrCol);
-  events.push({id:`p${pg.page}c${ix}`,name,kind:'nomination',candidacy:true,effective:'',page:pg.page,selected:true,reference:ref,job,agency,team,m3e,...readCspRowAnnotations(pg,head.y,band),...(/^\d{1,2}$/.test(gf)&&+gf>0&&+gf<=30?{gfBefore:+gf}:{}),...(/^\d{1,3}$/.test(nr)&&+nr>0?{nrBefore:+nr}:{}),note:'Candidature de l’ODJ : en attente de confirmation par un RD.'});
+  const g=cell(targetGF)||cell(aptitude).match(/^GF\s*(\d{1,2})$/i)?.[1]||'',n=cell(targetNR);
+  events.push({id:`p${pg.page}c${ix}`,name,kind:'nomination',candidacy:true,effective:'',page:pg.page,selected:true,reference:ref,job,agency,team,m3e,...readCspRowAnnotations(pg,head.y,band),...(/^\d{1,2}$/.test(gf)&&+gf>0&&+gf<=30?{gfBefore:+gf}:{}),...(/^\d{1,3}$/.test(nr)&&+nr>0?{nrBefore:+nr}:{}),...(/^\d{1,2}$/.test(g)&&+g>0&&+g<=30?{gfAfter:+g}:{}),...(/^\d{1,3}$/.test(n)&&+n>0?{nrAfter:+n}:{}),note:'Candidature de l’ODJ : en attente de confirmation par un RD.'});
  }
  report.section='Candidatures';report.count=events.length;report.status=events.length?'read':text(pg.items).includes('PAS DE CANDIDAT')?'empty':'unsupported';
  report.note=events.length?'Candidatures en attente du RD : aucune prise de poste appliquée.':report.status==='empty'?'Aucun candidat : aucun mouvement individuel.':'Aucune candidature lisible : vérifier le PDF.';
