@@ -64,6 +64,7 @@ export function extractCrPage(pg:CspPage,kind:CspKind,report:CspPageReport):CspE
   const name=cell(nameCol);if(!name||!/[A-ZÀ-Ÿ]/.test(name))continue;
   const e:CspEvent={id:`p${pg.page}r${ix}`,name,kind,effective:date(cell(dateCol)),page:pg.page,selected:true};
   Object.assign(e,readCspRowAnnotations(pg,head.y,band));
+  const printedUnit=cell(find(/^(?:UM DUM|UM)$/));if(printedUnit)e.scopeUnit=printedUnit.slice(0,500);
   // ODJ tables already have reliable column positions from crTable().
   // Read annotation cells through those positions as a second independent
   // method; PDFs may split/offset MOTIF headings over multiple lines.
@@ -105,7 +106,7 @@ export function extractCrPage(pg:CspPage,kind:CspKind,report:CspPageReport):CspE
    e.gfAfter=e.gfBefore;e.nrAfter=e.nrBefore;e.gfDelta=0;
   }else if(kind==='mutation'){
    readNumber(beforeGF,'gfBefore');readNumber(afterGF,'gfAfter');readNumber(beforeNR,'nrBefore');readNumber(afterNR,'nrAfter');
-   e.gfDelta=0;e.job=cell(find(/^NOUVEL EMPLOI$/));e.location=cell(find(/^LOCALISATION$/,true));
+   e.gfDelta=0;e.job=cell(find(/^NOUVEL EMPLOI$/));e.location=cell(find(/^LOCALISATION$/,true));const locations=columns.filter(c=>/^LOCALISATION$/.test(c.label));if(locations.length>1)e.scopeOrigin=cell(locations[0]).slice(0,500);
    const parts=cleanAgency(e.location).split('/').map(s=>s.trim());e.agency=parts[0];e.team=parts[1]||'';
    if(e.gfBefore!==e.gfAfter||e.nrBefore!==e.nrAfter)issues.push('mutation d’office avec changement de GF ou de NR');
    if(!e.agency||!e.job)issues.push('destination de la mutation absente');
@@ -131,7 +132,7 @@ export function extractCrCandidates(pg:CspPage,report:CspPageReport):CspEvent[]{
  const emploi=top.find(i=>normalName(i.str)==='EMPLOI'),publication=top.find(i=>/publication\s*:/i.test(i.str)&&!/Date/i.test(i.str));
  const datePublication=top.find(i=>/Date de publication/i.test(i.str));
  const job=emploi?text(top.filter(i=>i.x>=emploi.x+emploi.width-1&&i.x<(publication?.x||pg.width*.38)&&i.y<emploi.y+20&&i.y>(datePublication?.y??emploi.y-25)+8)).replace(/\bH\/F\b/g,'').trim():'';
- const agency=valueAfter('DUM'),team=valueAfter('SDUM');
+ const agency=valueAfter('DUM'),team=valueAfter('SDUM'),scopeUnit=valueAfter('UM').slice(0,500);
  const gfRange=valueAfter('GF DE PUBLICATION').match(/^\s*\d+(?:\s*-\s*\d+)+/)?.[0].match(/\d+/g)?.map(Number)||[];
  const m3e=gfRange.length>1?String(Math.min(...gfRange)).padStart(2,'0')+String(Math.max(...gfRange)).padStart(2,'0'):undefined;
  const nameCol=find('NOM PRENOM'),gfCol=find('GF'),nrCol=find('NR');
@@ -146,7 +147,7 @@ export function extractCrCandidates(pg:CspPage,report:CspPageReport):CspEvent[]{
   const name=cell(nameCol);if(!name||/PAS DE CANDIDAT/.test(normalName(name)))continue;
   const gf=cell(gfCol),nr=cell(nrCol);
   const g=cell(targetGF)||cell(aptitude).match(/^GF\s*(\d{1,2})$/i)?.[1]||'',n=cell(targetNR);
-  events.push({id:`p${pg.page}c${ix}`,name,kind:'nomination',candidacy:true,effective:'',page:pg.page,selected:true,reference:ref,job,agency,team,m3e,...readCspRowAnnotations(pg,head.y,band),...(/^\d{1,2}$/.test(gf)&&+gf>0&&+gf<=30?{gfBefore:+gf}:{}),...(/^\d{1,3}$/.test(nr)&&+nr>0?{nrBefore:+nr}:{}),...(/^\d{1,2}$/.test(g)&&+g>0&&+g<=30?{gfAfter:+g}:{}),...(/^\d{1,3}$/.test(n)&&+n>0?{nrAfter:+n}:{}),...(cspWithdrawalAptitude(cell(aptitude))?{nonRetained:true,withdrawal:true,note:'Désistement explicite dans la colonne Aptitude : '+cell(aptitude).slice(0,350)}:{note:'Candidature de l’ODJ : en attente de confirmation par un RD.'})});
+  events.push({id:`p${pg.page}c${ix}`,name,kind:'nomination',candidacy:true,effective:'',page:pg.page,selected:true,reference:ref,job,agency,team,m3e,scopeUnit,scopeOrigin:cell(find('LOCALISATION')).slice(0,500),...readCspRowAnnotations(pg,head.y,band),...(/^\d{1,2}$/.test(gf)&&+gf>0&&+gf<=30?{gfBefore:+gf}:{}),...(/^\d{1,3}$/.test(nr)&&+nr>0?{nrBefore:+nr}:{}),...(/^\d{1,2}$/.test(g)&&+g>0&&+g<=30?{gfAfter:+g}:{}),...(/^\d{1,3}$/.test(n)&&+n>0?{nrAfter:+n}:{}),...(cspWithdrawalAptitude(cell(aptitude))?{nonRetained:true,withdrawal:true,note:'Désistement explicite dans la colonne Aptitude : '+cell(aptitude).slice(0,350)}:{note:'Candidature de l’ODJ : en attente de confirmation par un RD.'})});
  }
  report.section='Candidatures';report.count=events.length;report.status=events.length?'read':text(pg.items).includes('PAS DE CANDIDAT')?'empty':'unsupported';
  report.note=events.length?'Candidatures en attente du RD : aucune prise de poste appliquée.':report.status==='empty'?'Aucun candidat : aucun mouvement individuel.':'Aucune candidature lisible : vérifier le PDF.';
