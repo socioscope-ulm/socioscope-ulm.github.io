@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {resolveNominationOutcomes} from '../src/lib/csp-nomination-outcomes.ts';
 import {prepareCspDocuments} from '../src/lib/csp-candidates.ts';
-import {cspNonRetained} from '../src/lib/csp.ts';
+import {cspNonRetained,cspWithdrawalAptitude} from '../src/lib/csp.ts';
 import {cspProgress,preserveApproved,activeCspEvents} from '../src/lib/csp-validation.ts';
 import type {CspEvent} from '../src/lib/csp.ts';
 const candidate:CspEvent={id:'winner-cr',name:'EXEMPLE ALICE',agentId:'Z00001',kind:'nomination',candidacy:true,effective:'',page:1,reference:'POSTE-FICTIF',selected:true};
@@ -117,4 +117,13 @@ test('vacant-post inference waits for all active RDs and preserves uncertain or 
  // identity must not fall back to an absence-based rejection.
  const nominated={...final,detail:{...final.detail,events:[{...winner,approved:true,agentId:'Z99999'}]}};
  assert.equal(resolve(nominated).detail.events.some(cspNonRetained),false);
+});
+
+test('explicit withdrawal closes only the corresponding candidature without a movement or fully validated RD',()=>{
+ const withdrawal:CspEvent={...unknown,id:'withdrawal',withdrawal:true,nonRetained:true};
+ const source={...rd,detail:{...rd.detail,events:[withdrawal]}};
+ const result=resolve(source);assert.equal(result.detail.events[1].nonRetainedByRD?.reason,'withdrawal');assert.equal(result.detail.events[0].nonRetainedByRD,undefined);assert.equal(result.detail.events[2].nonRetainedByRD,undefined);assert.deepEqual(activeCspEvents(source.detail),[]);
+ assert.equal(resolve({...source,status:'disabled:validated'}).detail.events[1].nonRetainedByRD,undefined);
+ for(const v of ['Désistement','Candidat désisté','Retrait de candidature'])assert.equal(cspWithdrawalAptitude(v),true);
+ for(const v of ['GF constant','Candidature retenue','Pas de désistement','Non désisté',''])assert.equal(cspWithdrawalAptitude(v),false);
 });

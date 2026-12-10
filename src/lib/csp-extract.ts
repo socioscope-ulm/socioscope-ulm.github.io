@@ -5,7 +5,7 @@ import {readCspRowAnnotations} from './csp-row-annotations.ts';
 import {detectCspDocumentType} from './csp-document-type.ts';
 import {installPDFByteMethods} from '../../public/pdf-byte-compat.js';
 import {normalName} from './agents.ts';
-import {deduplicateCsp,validDate} from './csp.ts';
+import {cspWithdrawalAptitude,deduplicateCsp,validDate} from './csp.ts';
 import {extractCrPage,extractCrCandidates,rdReclassementLayout} from './csp-cr-extract.ts';
 import type {CspEvent,CspKind} from './csp.ts';
 export type CspTextItem={str:string;x:number;y:number;width:number;height:number};
@@ -105,9 +105,10 @@ export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd'){
     const aptitude=cell(.80,1);if(!/CANDIDATURE RETENUE/.test(normalName(aptitude))){e.selected=false;e.note='Candidature non retenue : aucun changement.';}
     e.reference=reference;e.job=destJob;e.agency=destAgency;e.team=destTeam;if(destM3e)e.m3e=destM3e;e.location=cell(.54,.80);
     e.gfDelta=/GF constant/i.test(aptitude)?0:Number(aptitude.match(/(\d+)\s*GF/i)?.[1])||undefined;
-    e.note=[e.note,'Vérifier les situations avant/après ; le NR après doit être renseigné.'].filter(Boolean).join(' ');
+    if(cspWithdrawalAptitude(aptitude)){e.candidacy=true;e.nonRetained=true;e.withdrawal=true;e.selected=true;e.effective='';delete e.gfDelta;e.note='Désistement explicite dans la colonne Aptitude : '+aptitude.slice(0,350);}
+    else e.note=[e.note,'Vérifier les situations avant/après ; le NR après doit être renseigné.'].filter(Boolean).join(' ');
    }
-   if(!effective){e.selected=false;e.note=[e.note,'Date d’effet non reconnue : à renseigner.'].filter(Boolean).join(' ');if(relative){report.status='unsupported';report.note='Certaines dates d’effet du reclassement restent à vérifier.';}}
+   if(!effective&&!e.withdrawal){e.selected=false;e.note=[e.note,'Date d’effet non reconnue : à renseigner.'].filter(Boolean).join(' ');if(relative){report.status='unsupported';report.note='Certaines dates d’effet du reclassement restent à vérifier.';}}
    events.push(e);report.count++;
   }
  }

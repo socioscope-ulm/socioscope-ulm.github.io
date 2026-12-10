@@ -3,7 +3,7 @@ import {cspNameHeader} from './csp-table-header.ts';
 import {readCspRowAnnotations,textItemOverlapsColumn} from './csp-row-annotations.ts';
 import {cleanCspPrintedCell,isCspPageFooter} from './csp-quarterly-document-text.ts';
 import {normalName} from './agents.ts';
-import {validDate} from './csp.ts';
+import {cspWithdrawalAptitude,validDate} from './csp.ts';
 import type {CspEvent,CspKind} from './csp.ts';
 import type {CspPage,CspPageReport,CspTextItem} from './csp-extract.ts';
 
@@ -146,7 +146,7 @@ export function extractCrCandidates(pg:CspPage,report:CspPageReport):CspEvent[]{
   const name=cell(nameCol);if(!name||/PAS DE CANDIDAT/.test(normalName(name)))continue;
   const gf=cell(gfCol),nr=cell(nrCol);
   const g=cell(targetGF)||cell(aptitude).match(/^GF\s*(\d{1,2})$/i)?.[1]||'',n=cell(targetNR);
-  events.push({id:`p${pg.page}c${ix}`,name,kind:'nomination',candidacy:true,effective:'',page:pg.page,selected:true,reference:ref,job,agency,team,m3e,...readCspRowAnnotations(pg,head.y,band),...(/^\d{1,2}$/.test(gf)&&+gf>0&&+gf<=30?{gfBefore:+gf}:{}),...(/^\d{1,3}$/.test(nr)&&+nr>0?{nrBefore:+nr}:{}),...(/^\d{1,2}$/.test(g)&&+g>0&&+g<=30?{gfAfter:+g}:{}),...(/^\d{1,3}$/.test(n)&&+n>0?{nrAfter:+n}:{}),note:'Candidature de l’ODJ : en attente de confirmation par un RD.'});
+  events.push({id:`p${pg.page}c${ix}`,name,kind:'nomination',candidacy:true,effective:'',page:pg.page,selected:true,reference:ref,job,agency,team,m3e,...readCspRowAnnotations(pg,head.y,band),...(/^\d{1,2}$/.test(gf)&&+gf>0&&+gf<=30?{gfBefore:+gf}:{}),...(/^\d{1,3}$/.test(nr)&&+nr>0?{nrBefore:+nr}:{}),...(/^\d{1,2}$/.test(g)&&+g>0&&+g<=30?{gfAfter:+g}:{}),...(/^\d{1,3}$/.test(n)&&+n>0?{nrAfter:+n}:{}),...(cspWithdrawalAptitude(cell(aptitude))?{nonRetained:true,withdrawal:true,note:'Désistement explicite dans la colonne Aptitude : '+cell(aptitude).slice(0,350)}:{note:'Candidature de l’ODJ : en attente de confirmation par un RD.'})});
  }
  report.section='Candidatures';report.count=events.length;report.status=events.length?'read':text(pg.items).includes('PAS DE CANDIDAT')?'empty':'unsupported';
  report.note=events.length?'Candidatures en attente du RD : aucune prise de poste appliquée.':report.status==='empty'?'Aucun candidat : aucun mouvement individuel.':'Aucune candidature lisible : vérifier le PDF.';

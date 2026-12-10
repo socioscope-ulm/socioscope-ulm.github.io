@@ -11,7 +11,11 @@ const complete=(d:Document)=>d.status==='validated'&&!!d.detail.events?.some(e=>
 // Rebuild it on every read so that withdrawing/correcting the RD reopens the ODJ.
 export function resolveNominationOutcomes<T extends Document>(rows:T[]):T[]{
  const nominations=new Map<string,{row:T;event:CspEvent}[]>();
+ const withdrawals=new Map<string,{row:T;event:CspEvent}[]>();
  for(const row of rows)if(active(row)&&row.detail.documentType!=='cr'&&validDate(row.date))for(const event of row.detail.events||[]){
+  if(event.kind==='nomination'&&event.candidacy&&event.nonRetained&&event.withdrawal&&event.selected&&event.reference&&!cspExtractionIssue(event)){
+   const k=post(row.date,event.reference),list=withdrawals.get(k)||[];list.push({row,event});withdrawals.set(k,list);continue;
+  }
   if(event.kind!=='nomination'||event.candidacy||!event.selected||!event.reference)continue;
   const key=post(row.date,event.reference),group=nominations.get(key)||[];group.push({row,event});nominations.set(key,group);
  }
@@ -22,6 +26,10 @@ export function resolveNominationOutcomes<T extends Document>(rows:T[]):T[]{
   const {nonRetainedByRD,...e}=original;
   if(!active(row)||row.detail.documentType!=='cr'||!e.candidacy||!e.selected||e.approved||e.nonRetained||e.extractionIssue||!e.reference?.trim())return e;
   const group=nominations.get(post(row.date,e.reference))||[];
+  const explicit=(withdrawals.get(post(row.date,e.reference))||[]).filter(({event:v})=>cspNameKey(v.name)===cspNameKey(e.name)&&(!v.agentId||!e.agentId||v.agentId===e.agentId)&&(['agency','job'] as const).every(k=>!v[k]||!e[k]||normalName(v[k])===normalName(e[k])));
+  if(explicit.length&&!group.some(({event:v})=>cspNameKey(v.name)===cspNameKey(e.name)||!!e.agentId&&v.agentId===e.agentId)){
+   const match=explicit[0];return {...e,nonRetainedByRD:{id:match.row.id,name:match.row.name,eventId:match.event.id,page:match.event.page,documentType:'rd',reason:'withdrawal' as const}};
+  }
   if(!group.length){
    const sources=rows.filter(d=>d.id!==row.id&&active(d)&&d.detail.documentType!=='cr'&&d.date===row.date&&validDate(d.date));
    // Absence is evidence only after every active RD of this meeting is fully
