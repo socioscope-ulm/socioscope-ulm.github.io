@@ -32,7 +32,7 @@ test('a salary discrepancy still blocks without the exact approved award',()=>{
  for(const bad of [{...award,approved:false},{...award,recordedAfter:{gf:7,nr:120}},{...award,effective:'2026-10-01'},{...award,agentId:'Z90124'},{...award,extractionIssue:'Incertain'}]){
   const p=preview({...odj,events:[bad,candidate]});assert.equal(p.state,'blocked');
  }
- assert.equal(constantNominationAdvancement(candidate,{...nomination,state:'ready',problem:'',before:{gf:7,nr:115},after:{gf:7,nr:115}},odj.date,[{...odj,date:'2026-06-02'}]),{before:110,after:115});
+ assert.deepEqual(constantNominationAdvancement(candidate,{...nomination,state:'ready',problem:'',before:{gf:7,nr:115},after:{gf:7,nr:115}},odj.date,[{...odj,date:'2026-06-02'}]),{before:110,after:115});
  assert.equal(preview(odj,{...candidate,nrBefore:105}).state,'blocked');
 });
 
