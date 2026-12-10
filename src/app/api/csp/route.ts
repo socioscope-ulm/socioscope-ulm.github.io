@@ -1,3 +1,4 @@
+import {cspNameKey} from '../../../lib/csp-rup';
 import {purgeDisabledImport} from '../../../../server/purge-import';
 import {isPendingAdmission,resolvePendingAdmissions} from '../../../lib/csp-pending-admission';
 import {recoverTitularisationCells} from '../../../lib/csp-salary-cells';
@@ -28,6 +29,22 @@ function input(body:any){
  if(body.events.filter((e:any)=>e.selected).length===0)fail('Sélectionner au moins une décision.');
  return deduplicateCsp(body.events as CspEvent[]);
 }
+
+function restrictMixedCsp(events:CspEvent[],data:Awaited<ReturnType<typeof cspIdentityData>>,reports:any[]){
+ const mixed=reports.some(r=>/Bordereau hors périmètre ULM|Périmètre ULM : en-tête/.test(String(r.note||'')))||events.some(e=>e.note?.includes('Périmètre ULM à confirmer par le RUP.'));
+ if(!mixed)return {events,reports};
+ const ids=new Set(data.records.filter(r=>r.nni).map(r=>r.nni));
+ const names=new Set(data.records.filter(r=>r.nni).map(r=>cspNameKey(r.name)));
+ for(const r of data.cspIdentities||[]){ids.add(r.nni);names.add(cspNameKey(r.name));}
+ const kept=events.filter(e=>!e.note?.includes('Périmètre ULM à confirmer par le RUP.')||e.approved||!!e.agentId&&ids.has(e.agentId)||names.has(cspNameKey(e.name)));
+ const omitted=events.filter(e=>!kept.includes(e));
+ return {events:kept.map(e=>({...e,note:e.note?.replace('Périmètre ULM à confirmer par le RUP.','').trim()})),reports:reports.map(r=>{
+  const count=omitted.filter(e=>e.page===r.page).length;if(!count)return r;
+  const remaining=kept.filter(e=>e.page===r.page).length;
+  return {...r,count:remaining,status:remaining?r.status:'unsupported',note:('Périmètre ULM : '+count+' situation(s) sans rattachement confirmé, non importée(s). PDF original disponible pour contrôle.').slice(0,200)};
+ })};
+}
+
 export async function GET(request:Request){try{
  await agentAuth(request);const p=new URL(request.url).searchParams,id=p.get('id');
  if(p.get('nrReport')==='1'){
@@ -84,8 +101,10 @@ export async function POST(request:Request){try{
  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');const {db,bucket}=resources();
  const existing=await db.prepare('SELECT id FROM agent_imports WHERE hash=?').bind(hash).first<any>();if(existing)return Response.json({id:existing.id,existing:true});
  const {data:baseData,cspImports}=await agentData(true,undefined,parisToday(),false);const data=await cspIdentityData(baseData,[...events,...cspImports.flatMap(i=>i.events.filter(isPendingAdmission))]);const id='csp-'+crypto.randomUUID();const preview=prepareCspDocuments(data,events,cspImports,body.date,documents(await imports()),{id,name:file.name,documentType:body.documentType==='cr'?'cr':'rd'});
- const stored=events.map(e=>cspResolvedEvent(e,preview.find(p=>p.id===e.id)!));
- const reports=Array.isArray(body.reports)?body.reports.slice(0,250).map((r:any)=>({page:Number(r.page),section:String(r.section||'').slice(0,80),count:Number(r.count)||0,status:['read','empty','unsupported'].includes(r.status)?r.status:'unsupported',note:String(r.note||'').slice(0,200)})):[];
+ const resolved=events.map(e=>cspResolvedEvent(e,preview.find(p=>p.id===e.id)!));
+ const rawReports=Array.isArray(body.reports)?body.reports.slice(0,250).map((r:any)=>({page:Number(r.page),section:String(r.section||'').slice(0,80),count:Number(r.count)||0,status:['read','empty','unsupported'].includes(r.status)?r.status:'unsupported',note:String(r.note||'').slice(0,200)})):[];
+ const {events:stored,reports}=restrictMixedCsp(resolved,data,rawReports);
+ if(!stored.length)fail('Aucune situation ULM confirmée. Vérifier les bordereaux et le RUP.');
  const detail={kind:'csp',version:1,salaryCellsVersion:1,documentType:body.documentType==='cr'?'cr':'rd',candidateVersion:body.documentType==='cr'&&body.candidateVersion===1?1:0,events:stored,reports,duplicates:Math.max(0,Number(body.duplicates)||0),checked:false};
  await bucket.put('agents/'+id+'/original',bytes,{httpMetadata:{contentType:'application/pdf'}});
  await db.prepare('INSERT INTO agent_imports (id,name,hash,date,created,status,count,complete,detail) VALUES (?,?,?,?,?,?,?,?,?)').bind(id,file.name.slice(0,240),hash,body.date,new Date().toISOString(),'review',stored.length,0,JSON.stringify(detail)).run();
