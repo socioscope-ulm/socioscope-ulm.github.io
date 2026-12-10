@@ -71,3 +71,17 @@ test('ODJ titularisation flags unreadable salary cells rather than silently disc
  const e=event(table('TITULARISATION',[['NOM PRENOM',80],['DATE ADMISSION STAGE',400],['DATE TITULARISATION',550],['GF',650],['NR',700]],[['EXEMPLE ALICE',80],['01/09/2023',400],['01/09/2023',550],['8',650],['100',700]]));
  assert.equal(e.effective,'2023-09-01');assert.equal(e.gfDelta,0);assert.equal(prepareCsp(data,[e])[0].state,'ready');
  });
+
+test('ODJ unit below the decision title excludes foreign admission slips before extracting rows',()=>{
+ const h:[string,number][]=[['NOM PRENOM',60],['UM/DUM',200],['SDUM/FSDUM',320],['DATE DEBUT STAGE',420],['DIPLOME',500],['EMPLOI',590],['M3E',650],['GF',680],['NR',710]];
+ const v:[string,number][]=[['EXEMPLE ALICE',60],['AMT EST',200],['SERVICE',320],['01/02/2026',420],['BTS',500],['TECHNICIEN',590],['G',650],['8',680],['100',710]];
+ const foreign=table('ADMISSION AU STAGE',h,v,1),ulm=table('ADMISSION AU STAGE',h,v,2),unknown=table('ADMISSION AU STAGE',h,v,3);
+ foreign.items.push(item('DirIN - DIR STANDARDS INTEGR & NUME',40,465,280));
+ ulm.items.push(item('DTEAM - UNITE LOGISTIQUE MAINTENANCE',40,465,280));
+ const result=extractCspPages([foreign,ulm,unknown],'cr');
+ assert.equal(result.events.some(e=>e.page===1),false);
+ assert.equal(result.reports[0].status,'empty');
+ assert.match(result.reports[0].note,/hors périmètre ULM/);
+ assert.equal(result.events.some(e=>e.page===2),true);
+ assert.match(result.reports[2].note,/en-tête d’unité non reconnu/);
+});
