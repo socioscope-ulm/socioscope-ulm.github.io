@@ -85,3 +85,13 @@ test('ODJ unit below the decision title excludes foreign admission slips before 
  assert.equal(result.events.some(e=>e.page===2),true);
  assert.match(result.reports[2].note,/en-tête d’unité non reconnu/);
 });
+
+test('foreign mutation slips keep only rows with a printed ULM origin or destination',()=>{
+ const h:[string,number][]=[['NOM PRENOM',40],['ANCIEN EMPLOI',130],['LOCALISATION',230],['GF',310],['NR',340],['NOUVEL EMPLOI',390],['LOCALISATION',540],['GF',650],['NR',680],['DATE D’EFFET',750]];
+ const v:[string,number][]=[['EXEMPLE ALICE',40],['TECHNICIEN',130],['CNPE DE CIVAUX',230],['8',310],['100',340],['RESPONSABLE',390],['CNPE DE CHINON',540],['8',650],['100',680],['01/01/2026',750]];
+ const foreign=table('MUTATION D OFFICE',h,v,1),incoming=table('MUTATION D OFFICE',h,v.map(([s,x])=>[x===540?'AMT EST':s,x]),2),outgoing=table('MUTATION D OFFICE',h,v.map(([s,x])=>[x===230?'AMT EST':s,x]),3);
+ for(const p of [foreign,incoming,outgoing])p.items.push(item('DPN - CNPE DE CHINON',40,465,280));
+ const result=extractCspPages([foreign,incoming,outgoing],'cr');
+ assert.deepEqual(result.events.map(e=>e.page),[2,3]);
+ assert.equal(result.reports[0].status,'empty');
+});
