@@ -8,7 +8,7 @@ import type {CspPage,CspTextItem} from '../src/lib/csp-extract.ts';
 const item=(str:string,x:number,y:number,width=30):CspTextItem=>({str,x,y,width,height:8});
 const page=(text:string):CspPage=>({page:1,width:842,height:595,items:[item(text,20,560)]});
 const rd:CspPage={page:1,width:842,height:595,items:[item('RELEVÉ DE DÉCISIONS',20,565),item('CSP du 18/06/2027',570,530,160),item('AVANCEMENT AU CHOIX',40,480),item('NOM PRENOM',40,420),item('EXEMPLE ADELE',40,380,100),item('AGENCE FICTIVE',300,380,90),item('1',620,380),item('01/01/2027',740,380)]};
-const cr:CspPage={page:1,width:842,height:595,items:[item('COMPTE RENDU',20,565),item('CSP du 18/06/2027',570,530,160),item('AVANCEMENT AU CHOIX',40,480),...([['NOM PRENOM',80],['UM/DUM',220],['GF',480],['ANCIEN NR',530],['NOUVEAU NR',630],['DATE D’EFFET',750]] as [string,number][]).map(([s,x])=>item(s,x,420)),...([['EXEMPLE ADELE',80],['AGENCE FICTIVE',220],['7',480],['110',530],['115',630],['01/01/2027',750]] as [string,number][]).map(([s,x])=>item(s,x,380))]};
+const cr:CspPage={page:1,width:842,height:595,items:[item('COMPTE RENDU',20,565),item('CSP du 18/06/2027',570,530,160),item('AVANCEMENT AU CHOIX',40,480),item('DTEAM - UNITE LOGISTIQUE MAINTENANCE',40,465,280),...([['NOM PRENOM',80],['UM/DUM',220],['GF',480],['ANCIEN NR',530],['NOUVEAU NR',630],['DATE D’EFFET',750]] as [string,number][]).map(([s,x])=>item(s,x,420)),...([['EXEMPLE ADELE',80],['AGENCE FICTIVE',220],['7',480],['110',530],['115',630],['01/01/2027',750]] as [string,number][]).map(([s,x])=>item(s,x,380))]};
 test('CR and RD titles with accents identify the existing parser independently of file name',()=>{
  assert.equal(detectCspDocumentType([rd],'document.pdf').documentType,'rd');
  assert.equal(detectCspDocumentType([cr],'document.pdf').documentType,'cr');
@@ -24,7 +24,7 @@ test('layout evidence identifies candidate CRs and retained-candidate RDs; body 
 test('ambiguous or conflicting evidence requires confirmation, including a misleading filename',()=>{
  for(const [pages,name] of [[[page('CSP')],'RD.pdf'],[[page('COMPTE RENDU RELEVE DE DECISIONS')],'document.pdf'],[[rd],'CR_seance.pdf'],[[cr],'RD_seance.pdf'],[[page('BORDEREAU DES CANDIDATS CANDIDATURE RETENUE')],'document.pdf']] as [CspPage[],string][]){const d=detectCspDocumentType(pages,name);assert.equal(d.needsConfirmation,true);assert.equal(d.documentType,undefined);}
 });
-test('automatic and manually confirmed imports use unchanged extraction rules and meeting-date folders',()=>{
+test('automatic and manually confirmed imports use ULM-heading extraction and meeting-date folders',()=>{
  for(const [pages,type] of [[[rd],'rd'],[[cr],'cr']] as [CspPage[],'rd'|'cr'][]){
   const auto=analyzeCspDocument(pages,'document.pdf');assert.equal(auto.documentType,type);assert.equal(auto.events.length,1);
   const old=extractCspPages(pages,type);for(const key of ['date','events','reports','rawCount','duplicates'] as const)assert.deepEqual(auto[key],old[key]);
@@ -63,4 +63,9 @@ test('9 October ODJ split ANCIEN/NOUVEAU NR headings identify an ODJ without rel
  assert.equal(parsed.events.length,1);
  assert.equal(parsed.events[0].effective,'2026-09-01');
  assert.equal(parsed.events[0].selected,true);
+});
+
+test('ODJ imports never infer ULM from a name or from a table when the unit heading is absent',()=>{
+ const missing={...cr,items:cr.items.filter(i=>i.str!=='DTEAM - UNITE LOGISTIQUE MAINTENANCE')};
+ const r=extractCspPages([missing],'cr',true);assert.equal(r.events.length,0);assert.equal(r.reports[0].status,'unsupported');
 });
