@@ -14,13 +14,42 @@ export type CspPageReport={page:number;section:string;count:number;status:'read'
 const iso=(v:string)=>{const m=v.match(/(\d{2})\/(\d{2})\/(\d{4})/);const d=m?`${m[3]}-${m[2]}-${m[1]}`:'';return validDate(d)?d:'';};
 function lines(items:CspTextItem[]){const groups:{y:number;items:CspTextItem[]}[]=[];for(const it of items){if(!it.str)continue;let row=groups.find(r=>Math.abs(r.y-it.y)<2);if(!row){row={y:it.y,items:[]};groups.push(row);}row.items.push(it);}return groups.sort((a,b)=>b.y-a.y).map(r=>{r.items.sort((a,b)=>a.x-b.x);let text='',end=0;for(const i of r.items){text+=(text?(i.x-end>3?'   ':''):'')+i.str;end=i.x+i.width;}return {...r,text};});}
 const textOf=(items:CspTextItem[])=>lines(items).map(r=>r.text.trim()).join(' ').replace(/\s+/g,' ').trim();
+
+// The unit printed directly below the decision title takes priority over
+// identity lookups. Missing or ambiguous headings are never silently excluded.
+const ulmHeading=(v:string)=>/\b(?:ULM|UNITE LOGISTIQUE MAINTENANCE|UNITE LOGISTIQUE ET MAINTENANCE|ALN|AGENCE LOGISTIQUE NUCLEAIRE|AMT(?:NO|SO|VDR|C|E|O)|AMT (?:NORD OUEST|SUD OUEST|OUEST|CENTRE|EST|VDR|VALLEE DU RHONE))\b/.test(normalName(v));
+const decisionHeading=/^(?:ADMISSIONS? AU STAGE|TITULARISATIONS?|MUTATIONS? D OFFICE|RECLASSEMENTS?|AVANCEMENTS? AU CHOIX|AVANCEMENTS? A TITRE POSTHUME|MESURES SALARIALES|NOMINATIONS? AUX POSTES VACANTS|BORDEREAU DES CANDIDATS(?: A L EMPLOI)?)(?: |$)/;
+export function cspPrintedUnit(pg:CspPage):{unit:string;scope:'ulm'|'outside'|'unknown'}{
+ const rows=lines(pg.items),head=cspNameHeader(pg.items)?.head;
+ for(let i=0;i<rows.length-1;i++){
+  const title=rows[i],next=rows[i+1];
+  if(!decisionHeading.test(normalName(title.text))||title.y<=pg.height*.35||head&&next.y<=head.y+5)continue;
+  const height=Math.max(8,...title.items.map(t=>t.height),...next.items.map(t=>t.height));
+  if(title.y-next.y>height*3.5||Math.abs(title.items[0].x-next.items[0].x)>pg.width*.08)continue;
+  const unit=next.text.trim().replace(/\s+/g,' '),n=normalName(unit);
+  if(ulmHeading(unit))return {unit,scope:'ulm'};
+  const pair=unit.match(/^([A-Z][A-Z0-9]{1,14})\s*[-–—]\s*(.+)$/i);
+  if(pair&&/^(?:DIRIN|DTEAM|DPN|DPNT|DIPNN|DOAAT|DP2D|DTEO|DT|PI|DIN|DSI|DSIT|DI|DSP|DIPDE|DPIH)$/i.test(pair[1])&&/[A-ZÀ-Ÿ]{3}/i.test(pair[2]))return {unit,scope:'outside'};
+  if(pair&&/^(?:DIR(?:ECTION)?|UNITE|CNPE|CLE NUCLEAIRE|CENTRE|DIVISION|UP|EDF HYDRO)\b/.test(normalName(pair[2])))return {unit,scope:'outside'};
+  if(/^(?:UNITE INGENIERIE EXPLOITATION|DIR(?:ECTION)? STANDARDS INTEGR|DIR(?:ECTION)? TECHNIQUE|CNPE DE |CLE NUCLEAIRE DE |CENTRE INGENIERIE HYDRAULIQUE)/.test(n))return {unit,scope:'outside'};
+ }
+ return {unit:'',scope:'unknown'};
+}
+
 export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd'){
  const events:CspEvent[]=[],reports:CspPageReport[]=[];const meetingDates=new Set<string>();
+ const scopes=new Map(pages.map(pg=>[pg.page,cspPrintedUnit(pg)]));
+ const mixed=[...scopes.values()].some(s=>s.scope==='outside');
  for(const pg of pages){
   const rows=lines(pg.items),all=rows.map(r=>r.text).join('\n'),n=normalName(all);const header=rows.filter(r=>r.y>pg.height*.8).map(r=>r.text).join(' ');const md=iso(header);if(md)meetingDates.add(md);
   let kind:CspKind|undefined;
   if(n.includes('NOMINATIONS AUX POSTES VACANTS'))kind='nomination';else if(n.includes('ADMISSION AU STAGE'))kind='admission';else if(n.includes('TITULARISATION'))kind='titularisation';else if(n.includes('MUTATION D OFFICE'))kind='mutation';else if(n.includes('RECLASSEMENT'))kind='reclassement';else if(n.includes('AVANCEMENT A TITRE POSTHUME'))kind='posthume';else if(n.includes('MESURES SALARIALES'))kind='mesure';else if(/\bAVANCEMENTS? AU CHOIX\b/.test(n)&&!n.includes('LONGUE MALADIE'))kind='avancement';
   const report:CspPageReport={page:pg.page,section:kind||'Autre rubrique',count:0,status:'read',note:''};reports.push(report);
+  const scope=scopes.get(pg.page);
+  const transfer=kind==='mutation'||kind==='nomination'||n.includes('BORDEREAU DES CANDIDATS');
+  if(scope?.scope==='outside'&&!transfer){
+   report.status='empty';report.note='Bordereau hors périmètre ULM — '+scope.unit+' ; aucune situation extraite.';continue;
+  }
   if(documentType==='cr'&&n.includes('BORDEREAU DES CANDIDATS')){events.push(...extractCrCandidates(pg,report));continue;}
   if(!kind){report.status=n.includes('LONGUE MALADIE')?'empty':'unsupported';report.note=n.includes('LONGUE MALADIE')?'Information collective : aucun changement individuel importé.':'Mise en page ou rubrique non reconnue : à examiner.';continue;}
   if(kind==='avancement'){const compact=extractBeneficiaryAdvancements(pg,report);if(compact!==undefined){events.push(...compact);continue;}}
@@ -112,6 +141,20 @@ export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd'){
    events.push(e);report.count++;
   }
  }
+ // For inter-unit transfers never infer that a foreign heading rules out
+ // an ULM origin or destination. Keep the explicit cross-unit rows and
+ // leave uncertain cases to the administrator rather than deleting them.
+ if(mixed)for(const report of reports){
+  const scope=scopes.get(report.page);
+  if(scope?.scope==='outside'&&report.count>0){
+   const rows=events.filter(e=>e.page===report.page);
+   for(const e of rows)if(![e.agency,e.location,e.team].some(v=>ulmHeading(v||''))){
+    e.extractionIssue=[e.extractionIssue,'Bordereau extérieur : vérifier si le mouvement concerne une arrivée ou un départ ULM.'].filter(Boolean).join(' ').slice(0,500);
+   }
+   report.note=[report.note,'Bordereau extérieur : contrôle des mouvements inter-unités.'].filter(Boolean).join(' ');
+  }
+  if(scope?.scope==='unknown'&&report.count>0){report.note=[report.note,'Périmètre ULM : en-tête d’unité non reconnu ; vérifier le rattachement.'].filter(Boolean).join(' ');}
+ }
  const unique=deduplicateCsp(events);return {date:meetingDates.size===1?[...meetingDates][0]:'',events:unique,reports,rawCount:events.length,duplicates:events.length-unique.length};
 }
 // The existing explicit ODJ/RD parsers are shared by automatic and confirmed imports.
@@ -119,6 +162,7 @@ export function analyzeCspDocument(pages:CspPage[],filename:string,override?:'rd
  const detection=detectCspDocumentType(pages,filename),documentType=override||detection.documentType;
  if(!documentType)return {date:extractCspPages(pages,'rd').date,events:[] as CspEvent[],reports:[] as CspPageReport[],rawCount:0,duplicates:0,documentType:undefined,detection,pages};
  const result=extractCspPages(pages,documentType);
+ if(!result.events.length&&result.reports.some(r=>r.note.startsWith('Bordereau hors périmètre ULM'))&&result.reports.every(r=>r.status==='empty'))throw Error('Aucune situation ULM détectée : les bordereaux identifiés sont hors périmètre. Aucun mouvement importé.');
  if(!result.events.length){if(!override)return {...result,documentType:undefined,detection:{needsConfirmation:true,reason:'Aucune décision reconnue avec le type détecté. Confirmer ODJ ou RD et vérifier que le PDF contient du texte.'},pages};throw Error('Aucune décision reconnue. Vérifier le type de document et utiliser un PDF avec texte.');}
  return {...result,documentType,detection,pages};
 }
