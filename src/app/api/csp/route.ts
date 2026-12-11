@@ -1,4 +1,4 @@
-// Services civils: independent occupation-based rate checks for namesakes; latest complete declaration wins only within the same unambiguous employment context.
+// Services civils: latest complete declaration wins within the same employment context, including fully covered periods at unchanged rate conditions.
 import {servicesActifsGet,servicesActifsWrite} from '../../../lib/services-actifs-store';
 import {cspNameKey} from '../../../lib/csp-rup';
 import {purgeDisabledImport} from '../../../../server/purge-import';
