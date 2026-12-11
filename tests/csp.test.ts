@@ -293,3 +293,27 @@ test('services civils: replacement stays within one employment context even with
  assert.ok(result.filter(r=>!r.superseded).every(r=>r.status==='Conforme'));
  assert.equal(result.find(r=>r.superseded)?.agency,'AMTC');
 });
+
+test('services civils: a later full-year declaration at unchanged rate supersedes its contained period',()=>{
+ const s=initialSA();s.docs=[saDoc('csp-new','2026-09-29',[saRow({rate:65,sd:'X'})]),saDoc('csp-old','2026-06-23',[saRow({rate:65,sd:'X',end:'07-09'}),saRow({name:'AUTRE AGENT',rate:60})])];
+ const active=new Set(s.docs.map(d=>d.id));
+ const result=flattenSA(s,active);
+ assert.equal(result.filter(r=>r.superseded).length,1);
+ assert.equal(result.find(r=>r.superseded)?.end,'07-09');
+ const retained=result.find(r=>r.name==='AGENT TEST'&&!r.superseded);
+ assert.equal(retained?.end,'31-12');assert.equal(retained?.expected,60);assert.equal(retained?.delta,5);assert.equal(retained?.status,'Taux supérieur');
+ assert.equal(result.find(r=>r.name==='AUTRE AGENT')?.status,'Conforme');
+ const restored=flattenSA(s,new Set(['csp-old']));
+ assert.equal(restored.find(r=>r.name==='AGENT TEST')?.status,'Taux supérieur');
+ assert.equal(restored.find(r=>r.name==='AGENT TEST')?.end,'07-09');
+});
+test('services civils: an extended period cannot replace an older period with different rate conditions or ambiguous predecessors',()=>{
+ for(const patch of [{rate:60},{sd:''},{as:'X'},{nature:'Autre nature'},{start:'01-03'}] as Partial<SARow>[]){
+  const s=initialSA();s.docs=[saDoc('csp-old','2026-06-23',[saRow({rate:65,sd:'X',end:'07-09'})]),saDoc('csp-new','2026-09-29',[saRow({rate:65,sd:'X',...patch})])];
+  const result=flattenSA(s,new Set(s.docs.map(d=>d.id)));
+  assert.equal(result.filter(r=>r.superseded).length,0);
+  assert.equal(result.filter(r=>r.status==='À vérifier').length,2);
+ }
+ const s=initialSA();s.docs=[saDoc('csp-old','2026-06-23',[saRow({rate:65,sd:'X',end:'07-09'}),saRow({rate:65,sd:'X',start:'08-09'})]),saDoc('csp-new','2026-09-29',[saRow({rate:65,sd:'X'})])];
+ assert.equal(flattenSA(s,new Set(s.docs.map(d=>d.id))).filter(r=>r.superseded).length,0);
+});
