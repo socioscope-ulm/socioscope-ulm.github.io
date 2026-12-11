@@ -33,8 +33,9 @@ export function evaluateSA(r:SARow,rules:SARule[]){
  const expected=r.as?rule.onCall!:rule.base,delta=Math.round((r.rate-expected)*100)/100;
  const nature=normSA(r.nature);
  const natureMismatch=(r.rate===0&&nature.startsWith('SA '))||(r.rate>0&&nature.startsWith('SSED'));
- const status=delta<0?'Taux inférieur':delta>0?'Taux supérieur':natureMismatch?'À vérifier':r.as?'Conforme avec astreinte':'Conforme';
- return {status,expected,delta,reason:[natureMismatch?'Nature des services incohérente avec le taux.':'',r.sd?'SD renseigné : majoration à vérifier.':'',delta>0?'Majoration possible : ne pas réduire automatiquement.':''].filter(Boolean).join(' '),reference:rule.source+(rule.page?' · p. '+rule.page:'')};
+ // A nature-label inconsistency is retained as an observation, not a blocking rate-control result.
+ const status=delta<0?'Taux inférieur':delta>0?'Taux supérieur':r.as?'Conforme avec astreinte':'Conforme';
+ return {status,expected,delta,reason:[natureMismatch?'Nature des services incohérente avec le taux : observation à contrôler, sans modifier le résultat du contrôle du taux.':'',r.sd?'SD renseigné : majoration à vérifier.':'',delta>0?'Majoration possible : ne pas réduire automatiquement.':''].filter(Boolean).join(' '),reference:rule.source+(rule.page?' · p. '+rule.page:'')};
 }
 export function annualSA(base:number,months:number){return months>9?100:Math.min(100,Math.round(base*(12-months)/12+10*months));}
 export function flattenSA(state:SAState,active:Set<string>,meetings:Map<string,string>=new Map()){
