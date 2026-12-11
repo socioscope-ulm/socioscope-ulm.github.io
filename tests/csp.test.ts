@@ -371,3 +371,26 @@ test('services civils: nature label never masks genuine rate deviations or missi
  assert.deepEqual(result.map(r=>r.status),['Taux inférieur','Taux supérieur','À vérifier','Conforme']);
  assert.match(result[3].reason,/Nature des services incohérente/);
 });
+
+test('services civils: a missing end date does not invalidate another complete disjoint period',()=>{
+ const s=initialSA();const manager=saRow({job:'MANAGER 1ERE LIGNE',family:'34',grid:'45',college:'Cadre',rate:30});
+ s.docs=[saDoc('csp-one','2026-06-05',[{...manager,end:'16-03'},{...manager,start:'17-03',end:''}])];
+ const result=flattenSA(s,new Set(['csp-one']));
+ assert.equal(result[0].status,'Conforme');assert.equal(result[0].expected,30);
+ assert.equal(result[1].status,'À vérifier');assert.match(result[1].reason,/Date de fin manquante/);
+ assert.equal(result[1].end,'');assert.ok(result.every(r=>!r.superseded));
+});
+test('services civils: possible overlap with incomplete dates does not mask rate deviations or supersede rows',()=>{
+ for(const patch of [{start:'01-03',end:''},{start:'',end:'31-12'},{start:'31-02',end:'31-12'},{start:'31-12',end:'01-01'}] as Partial<SARow>[]){
+  const s=initialSA();
+  s.docs=[saDoc('csp-one','2026-06-05',[saRow({rate:65}),saRow({rate:65,...patch})])];
+  const result=flattenSA(s,new Set(['csp-one']));
+  assert.equal(result[0].status,'Taux supérieur');assert.equal(result[0].delta,5);
+  assert.equal(result[1].status,'À vérifier');assert.ok(result.every(r=>!r.superseded));
+ }
+});
+test('services civils: complete conflicting dates still require review even with an incomplete additional line',()=>{
+ const s=initialSA();s.docs=[saDoc('csp-one','2026-06-05',[saRow({rate:60}),saRow({rate:65}),saRow({rate:60,start:'17-03',end:''})])];
+ const result=flattenSA(s,new Set(['csp-one']));
+ assert.ok(result.every(r=>r.status==='À vérifier'&&!r.superseded));
+});
