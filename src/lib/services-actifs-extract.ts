@@ -16,7 +16,9 @@ const rate=(v:string)=>/^\d{1,3}(?:[,.]\d+)?%?$/.test(v.trim())?Number(v.replace
 export async function readServicesActifs(file:File,progress:(s:string)=>void){
  const rows:SARow[]=[],pages:number[]=[],warnings:string[]=[];
  await scan(file,progress,({page,items})=>{
-  const heading=join(items.filter(i=>i.y<92&&i.x<650&&i.h<20));
+  const headerItems=items.filter(i=>i.y<92&&i.x<650&&i.h<20).sort((a,b)=>a.y-b.y);
+  const headerLines:Item[][]=[];for(const item of headerItems){const row=headerLines.at(-1);if(row&&Math.abs(row[0].y-item.y)<2.1)row.push(item);else headerLines.push([item]);}
+  const heading=headerLines.map(join).join(' ');
   const year=Number(normSA(heading).match(/SERVICES CIVILS (20\d{2})/)?.[1]);
   if(!year)return;
   // Only the printed slip title defines scope; never a name in a foreign table.
