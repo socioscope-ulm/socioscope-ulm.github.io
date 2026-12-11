@@ -19,10 +19,15 @@ export async function readServicesActifs(file:File,progress:(s:string)=>void){
   const headerItems=items.filter(i=>i.y<92&&i.x<650&&i.h<20).sort((a,b)=>a.y-b.y);
   const headerLines:Item[][]=[];for(const item of headerItems){const row=headerLines.at(-1);if(row&&Math.abs(row[0].y-item.y)<2.1)row.push(item);else headerLines.push([item]);}
   const heading=headerLines.map(join).join(' ');
-  const year=Number(normSA(heading).match(/SERVICES CIVILS (20\d{2})/)?.[1]);
-  if(!year)return;
+  const titleLines=headerLines.map(l=>({text:join(l),x:Math.min(...l.map(i=>i.x))}));
+  const titleIndex=titleLines.findIndex(l=>/^SERVICES (?:CIVILS|ACTIFS)\b/.test(normSA(l.text)));
+  if(titleIndex<0)return;
+  const slip=titleLines.slice(titleIndex,titleIndex+5).filter(l=>Math.abs(l.x-titleLines[titleIndex].x)<45).map(l=>l.text).join(' ');
+  const year=Number(normSA(slip).match(/\b(20\d{2})\b/)?.[1]);
+  if(!year){warnings.push('Page '+page+' : année des services civils non reconnue.');return;}
   // Only the printed slip title defines scope; never a name in a foreign table.
-  if(!/UNITE LOGISTIQUE MAINTENANCE|\bULM\b/.test(normSA(heading)))return;
+  if(!/UNITE LOGISTIQUE (?:ET )?MAINTENANCE|\bULM\b/.test(normSA(slip)))return;
+  const correction=/\bANNUL(?:E|ENT|ATION)\s+(?:ET\s+)?REMPLAC(?:E|ENT|EMENT)\b|\bRECTIFICATI(?:F|VE|ON)\b/.test(normSA(slip));
   pages.push(page);
   const h=items.filter(i=>i.y>=90&&i.y<115);
   const as=h.find(i=>normSA(i.text)==='AS'),sd=h.find(i=>normSA(i.text)==='SD');
@@ -35,7 +40,7 @@ export async function readServicesActifs(file:File,progress:(s:string)=>void){
   if(!anchors.length){warnings.push('Page '+page+' : aucune ligne ULM détectée.');return;}
   anchors.forEach((a,index)=>{
    const c=columns(body.filter(i=>Math.abs(i.y-a.y)<2.1),bounds);
-   const v=rate(c[10]);const r:SARow={year,page,line:index+1,name:c[4],agency:c[1],service:c[2],college:c[3],job:c[5],family:c[6],grid:c[7],as:c[8],sd:c[9],rate:v!==null&&v>=0&&v<=100?v:null,nature:c[11],start:c[12],end:c[13],note:c[14]};
+   const v=rate(c[10]);const r:SARow={year,page,line:index+1,name:c[4],agency:c[1],service:c[2],college:c[3],job:c[5],family:c[6],grid:c[7],as:c[8],sd:c[9],rate:v!==null&&v>=0&&v<=100?v:null,nature:c[11],start:c[12],end:c[13],note:c[14],correction:correction||/\bANNUL(?:E|ENT) (?:ET )?REMPLAC(?:E|ENT)\b/.test(normSA(c[14]))};
    if(normSA(c[0])!=='ULM'||!r.name||!r.college||!r.agency||!r.family||!r.start||!r.end||r.rate===null)warnings.push('Page '+page+' ligne '+(index+1)+' : données incomplètes, à vérifier.');
    rows.push(r);
   });
