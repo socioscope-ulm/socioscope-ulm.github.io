@@ -355,3 +355,19 @@ test('services civils: contradictory same-slip contained declarations remain act
  const result=flattenSA(s,new Set(['csp-one']));
  assert.equal(result.filter(r=>r.superseded).length,0);assert.ok(result.every(r=>r.status==='À vérifier'));
 });
+
+test('services civils: inconsistent nature labels remain observations when the rate matches the reference',()=>{
+ const s=initialSA();const rp=saRow({job:'RESP DE PRESTATION',family:'34',grid:'47',rate:40});
+ s.docs=[saDoc('csp-one','2026-06-23',[{...rp,end:'30-09'},{...rp,start:'01-10',end:'30-11',nature:'SSéd critères 2012'},{...rp,start:'01-12',job:"CHEF D'ATL",family:'10V15',grid:'',rate:0,nature:'SSéd critères 2012'}])];
+ const result=flattenSA(s,new Set(['csp-one']));
+ assert.ok(result.every(r=>r.status==='Conforme'));
+ assert.equal(result.find(r=>r.start==='01-10')?.delta,0);
+ assert.match(result.find(r=>r.start==='01-10')?.reason||'',/Nature des services incohérente/);
+});
+test('services civils: nature label never masks genuine rate deviations or missing references',()=>{
+ const s=initialSA();const rp=saRow({job:'RESP DE PRESTATION',family:'34',grid:'47',nature:'SSéd critères 2012'});
+ s.docs=[saDoc('csp-one','2026-06-23',[{...rp,name:'TEST A',rate:30},{...rp,name:'TEST B',rate:50},{...rp,name:'TEST C',family:'999',rate:40},{...rp,name:'TEST D',family:'10V15',grid:'',rate:0,nature:'SA critères 2012'}])];
+ const result=flattenSA(s,new Set(['csp-one']));
+ assert.deepEqual(result.map(r=>r.status),['Taux inférieur','Taux supérieur','À vérifier','Conforme']);
+ assert.match(result[3].reason,/Nature des services incohérente/);
+});
