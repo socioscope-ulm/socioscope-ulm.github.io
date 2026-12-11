@@ -1,3 +1,4 @@
+import {servicesActifsGet,servicesActifsWrite} from '../../../lib/services-actifs-store';
 import {cspNameKey} from '../../../lib/csp-rup';
 import {purgeDisabledImport} from '../../../../server/purge-import';
 import {isPendingAdmission,resolvePendingAdmissions} from '../../../lib/csp-pending-admission';
@@ -45,7 +46,7 @@ function restrictMixedCsp(events:CspEvent[],data:Awaited<ReturnType<typeof cspId
  })};
 }
 
-export async function GET(request:Request){try{
+export async function GET(request:Request){if(new URL(request.url).searchParams.get('servicesActifs')==='1')return servicesActifsGet(request);try{
  await agentAuth(request);const p=new URL(request.url).searchParams,id=p.get('id');
  if(p.get('nrReport')==='1'){
   await agentAuth(request,true);
@@ -92,7 +93,7 @@ export async function GET(request:Request){try{
  const unique=new Map<string,typeof decisions[number]>();for(const e of decisions)if(!unique.has(cspKey(e)))unique.set(cspKey(e),e);const list=[...unique.values()];
  return Response.json({imports:rows.map(metadata),total:list.length,records:list.slice(offset,offset+pageSize),kinds:cspKinds,pageSize});
 }catch(e){return agentError(e);}}
-export async function POST(request:Request){try{
+export async function POST(request:Request){if(new URL(request.url).searchParams.get('servicesActifs')==='1')return servicesActifsWrite(request);try{
  await agentAuth(request,true);const isForm=request.headers.get('content-type')?.startsWith('multipart/form-data');
  if(!isForm){const body=await request.json();const rows=await imports();const evidence=documents(rows);const saved=body.id?rows.find(r=>r.id===body.id):null;const events=preserveApproved(input(body),saved?.detail.events||[],saved?.status==='review'||saved?.status==='validated'&&saved.detail.perEventValidation===true,saved?.rawDetail?.events||[]);const {data:baseData,cspImports}=await agentData(true,undefined,parisToday(),false);const data=await cspIdentityData(baseData,[...events,...cspImports.flatMap(i=>i.events.filter(isPendingAdmission))]);const preview=prepareCspDocuments(data,events,cspImports.filter(i=>i.id!==body.id),body.date,evidence,saved?currentDocument(saved):{id:'csp-unsaved',name:'Document en cours',documentType:body.documentType==='cr'?'cr':'rd'});return Response.json({events:preview.map(e=>e.approved?{...e,state:e.acknowledgedByDocument?'duplicate':'validated',before:e.recordedBefore,after:e.recordedAfter,...(e.acknowledgedByDocument?{matchedDocument:e.acknowledgedByDocument}:{}),problem:e.acknowledgedByDocument?.cumulativeKind==='reclassement'?'Cumul reclassement et avancement confirmé : même résultat final, aucune nouvelle application.':e.acknowledgedByDocument?.cumulative?'Cumul nomination et avancement confirmé par le RD validé : même résultat final malgré un ordre différent, aucune nouvelle application.':e.acknowledgedByDocument?'Décision déjà validée dans le document '+cspDocumentLabel(e.acknowledgedByDocument.documentType)+' : reconnue automatiquement, sans nouvelle application.':'Décision déjà validée et intégrée.'}:e),base:latestAnnual(data),blocked:preview.filter(e=>e.selected&&!e.approved&&e.state==='blocked').length});}
  const f=await request.formData(),file=f.get('file'),raw=f.get('extraction');
