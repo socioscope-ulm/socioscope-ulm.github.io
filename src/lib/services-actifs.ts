@@ -41,18 +41,24 @@ export function flattenSA(state:SAState,active:Set<string>,meetings:Map<string,s
  type Source={id:string;name:string;page:number;line:number;meeting:string;correction:boolean};
  const map=new Map<string,{row:SARow;docs:Source[]}>();
  for(const d of state.docs){if(d.id.startsWith('csp-')&&!active.has(d.id))continue;for(const row of d.rows){const key=rowKey(row),old=map.get(key),src={id:d.id,name:d.name,page:row.page,line:row.line,meeting:meetings.get(d.id)||d.meeting||'',correction:!!row.correction};if(old){old.docs.push(src);}else map.set(key,{row,docs:[src]});}}
- const entries=[...map.entries()].map(([key,v])=>({key,...v.row,...evaluateSA(v.row,state.rules),docs:v.docs,review:state.reviews.find(r=>r.key===key),superseded:false,replacedBy:''}));
+ const entries=[...map.entries()].map(([key,v])=>({key,...v.row,...evaluateSA(v.row,state.rules),docs:v.docs,review:state.reviews.find(r=>r.key===key),superseded:false,replacedBy:'',identityNote:''}));
  // A later CSP is authoritative for the same complete, unambiguous period,
  // whether or not its slip explicitly says "annule et remplace".
- // Match by normalized full name within the exercise, then require the same
- // agency and college before replacing. Never infer a missing meeting date.
+ // Rate checks are independent of identity resolution. Never infer a missing
+ // meeting date or replace a declaration belonging to a different occupation.
  const person=(r:SARow)=>JSON.stringify([r.year,normSA(r.name)]);
- const identity=(r:SARow)=>JSON.stringify([person(r),normSA(r.agency),normSA(r.college)]);
+ const occupation=(r:SARow)=>[normSA(r.agency),normSA(r.college),normSA(r.service),normSA(r.job),codeSA(r.family),codeSA(r.grid)];
+ const identity=(r:SARow)=>JSON.stringify([person(r),...occupation(r)]);
+ // Known distinct employment attributes distinguish the declarations for rate
+ // checking, but do not prove that the names refer to two different people.
+ const distinct=(a:SARow,b:SARow)=>occupation(a).some((v,i)=>!!v&&!!occupation(b)[i]&&v!==occupation(b)[i]);
+ const sameRate=(a:SARow,b:SARow)=>a.rate!==null&&a.rate===b.rate&&a.start===b.start&&a.end===b.end&&periodValid(a)&&periodValid(b);
  const periodValid=(r:SARow)=>!!day(r.year,r.start)&&!!day(r.year,r.end)&&day(r.year,r.start)<=day(r.year,r.end);
  const complete=(r:SARow)=>periodValid(r)&&!!normSA(r.name)&&!!normSA(r.agency)&&!!normSA(r.college)&&!!normSA(r.job)&&!!codeSA(r.family)&&typeof r.rate==='number'&&Number.isFinite(r.rate)&&r.rate>=0&&r.rate<=100&&(!r.as||normSA(r.as)==='X')&&(!r.sd||normSA(r.sd)==='X');
  const overlap=(a:SARow,b:SARow)=>periodValid(a)&&periodValid(b)&&day(a.year,a.start)<=day(b.year,b.end)&&day(b.year,b.start)<=day(a.year,a.end);
  const latest=(r:typeof entries[number])=>r.docs.map(d=>d.meeting).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)).sort().at(-1)||'';
  const flag=(r:typeof entries[number],reason:string)=>{r.status='À vérifier';if(!r.reason.includes(reason))r.reason=[r.reason,reason].filter(Boolean).join(' ');};
+ const identityNote=(r:typeof entries[number],note:string)=>{if(!r.identityNote.includes(note))r.identityNote=[r.identityNote,note].filter(Boolean).join(' ');};
  const groups=new Map<string,typeof entries>();
  for(const r of entries){if(!normSA(r.name))continue;const key=person(r),group=groups.get(key)||[];group.push(r);groups.set(key,group);}
  for(const group of groups.values()){
@@ -60,14 +66,30 @@ export function flattenSA(state:SAState,active:Set<string>,meetings:Map<string,s
   for(const r of ordered){
    if(r.superseded)continue;
    const date=latest(r),explicit=r.docs.some(d=>d.correction);
-   const peers=group.filter(a=>a.key!==r.key&&!a.superseded&&(!periodValid(a)||!periodValid(r)||overlap(a,r)));
+   const overlapping=group.filter(a=>a.key!==r.key&&!a.superseded&&(!periodValid(a)||!periodValid(r)||overlap(a,r)));
+   const separate=overlapping.filter(a=>distinct(a,r));
+   if(separate.length){
+    const note='Nom identique, rattachement professionnel différent : taux contrôlés séparément. Identité à distinguer ; aucun remplacement entre ces rattachements.';
+    identityNote(r,note);for(const a of separate)identityNote(a,note);
+   }
+   const peers=overlapping.filter(a=>!distinct(a,r));
    const prior=peers.filter(a=>!!latest(a)&&latest(a)<date);
    const uncertain=peers.filter(a=>!date||!latest(a)||latest(a)===date);
-   if(!prior.length&&!uncertain.length){if(explicit&&!group.some(a=>a.key!==r.key&&overlap(a,r))&&!r.docs.some(d=>!d.correction&&d.meeting&&d.meeting<date))flag(r,'Rectification sans ancienne période identique retrouvée : vérifier le rattachement.');continue;}
+   if(!prior.length&&!uncertain.length){
+    if(explicit&&!group.some(a=>a.key!==r.key&&overlap(a,r)&&!distinct(a,r))&&!r.docs.some(d=>!d.correction&&d.meeting&&d.meeting<date)){
+     identityNote(r,'Rectification sans ancienne période correspondante dans le même rattachement : vérifier le lien, sans bloquer le contrôle du taux.');
+    }
+    continue;
+   }
    const exact=prior.filter(a=>identity(a)===identity(r)&&a.start===r.start&&a.end===r.end&&periodValid(a));
    if(!complete(r)||uncertain.length||prior.length!==1||exact.length!==1){
+    const candidates=[...prior,...uncertain];
+    if(complete(r)&&candidates.length&&candidates.every(a=>sameRate(a,r)&&complete(a))){
+     const note='Déclarations de même taux et période : contrôle du taux indépendant, identité ou doublon à distinguer. Aucun remplacement ambigu.';
+     identityNote(r,note);for(const a of candidates)identityNote(a,note);continue;
+    }
     const reason='Déclarations concurrentes : période, identité, date de CSP ou données ambiguës. Aucun remplacement automatique.';
-    flag(r,reason);for(const a of [...prior,...uncertain])flag(a,reason);continue;
+    flag(r,reason);for(const a of candidates)flag(a,reason);continue;
    }
    const a=exact[0];a.superseded=true;a.replacedBy=r.key;a.status='Remplacé';a.reason='Remplacé par la déclaration de la CSP du '+date+'.';
    // An older conflict resolved by a later complete statement is recomputed;
