@@ -419,7 +419,16 @@ export function projectCsp(data:AgentData,imports:CspImport[],asOf=parisToday(),
  }}
  if(!attach)return {data,issues,base};
  const source:AgentSource={...base,id:CSP_SOURCE,kind:'csp',baseSource:base.id,name:'Situation actualisée par les CSP',label:'Situation actualisée au '+asOf+' · CSP',date:asOf,seniorityDate:asOf,hash:'',primary:false,status:'validated',confidence:'Photographie du '+base.date+' + décisions CSP ; sorties non couvertes',rows:state.size,agents:state.size,sheet:'Décisions CSP'};
- const records=[...state.values()].map(r=>({...r,id:CSP_SOURCE+':'+r.agentId,source:CSP_SOURCE,originalSource:r.source,gfYears:r.gfDate?Math.max(0,(+new Date(asOf)-+new Date(r.gfDate))/(365.2425*86400000)):r.gfYears,nrYears:r.nrDate?Math.max(0,(+new Date(asOf)-+new Date(r.nrDate))/(365.2425*86400000)):r.nrYears,seniorityDate:r.seniorityDate||base.seniorityDate}));
+ // Keep the published seniority as a baseline when no exact effective date exists.
+ // The reference is the seniority date of the row, not necessarily the file date.
+ const elapsedYears=(from:string|undefined)=>{if(!from)return undefined;const years=(Date.parse(asOf)-Date.parse(from))/(365.2425*86400000);return Number.isFinite(years)?Math.max(0,years):undefined;};
+ const levelYears=(effective:string|undefined,published:number|undefined,reference:string|undefined)=>{
+  const exact=elapsedYears(effective);
+  if(exact!==undefined)return exact;
+  if(typeof published!=='number'||!Number.isFinite(published))return undefined;
+  return Math.max(0,published+(elapsedYears(reference)||0));
+ };
+ const records=[...state.values()].map(r=>({...r,id:CSP_SOURCE+':'+r.agentId,source:CSP_SOURCE,originalSource:r.source,gfYears:levelYears(r.gfDate,r.gfYears,r.seniorityDate||base.seniorityDate||base.date),nrYears:levelYears(r.nrDate,r.nrYears,r.seniorityDate||base.seniorityDate||base.date),seniorityDate:r.seniorityDate||base.seniorityDate}));
  const stageSources:AgentSource[]=[],stageRecords:AgentRecord[]=[];
  for(const [date,rows] of stages){const id='csp-date:'+date;stageSources.push({...source,id,kind:'csp-event',date,seniorityDate:date,label:'Décisions CSP · effet au '+date,primary:false,rows:rows.size,agents:rows.size});for(const r of rows.values())stageRecords.push({...r,id:id+':'+r.agentId,source:id,originalSource:r.source,seniorityDate:r.seniorityDate||base.seniorityDate});}
  return {data:{...data,sources:[...data.sources,...stageSources,source],records:[...data.records,...stageRecords,...records]},issues,base};
