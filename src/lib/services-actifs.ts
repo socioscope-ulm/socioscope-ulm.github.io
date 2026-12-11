@@ -41,7 +41,7 @@ export function flattenSA(state:SAState,active:Set<string>,meetings:Map<string,s
  type Source={id:string;name:string;page:number;line:number;meeting:string;correction:boolean};
  const map=new Map<string,{row:SARow;docs:Source[]}>();
  for(const d of state.docs){if(d.id.startsWith('csp-')&&!active.has(d.id))continue;for(const row of d.rows){const key=rowKey(row),old=map.get(key),src={id:d.id,name:d.name,page:row.page,line:row.line,meeting:meetings.get(d.id)||d.meeting||'',correction:!!row.correction};if(old){old.docs.push(src);}else map.set(key,{row,docs:[src]});}}
- const entries=[...map.entries()].map(([key,v])=>({key,...v.row,...evaluateSA(v.row,state.rules),docs:v.docs,review:state.reviews.find(r=>r.key===key),superseded:false,replacedBy:'',identityNote:''}));
+ const entries=[...map.entries()].map(([key,v])=>({key,...v.row,...evaluateSA(v.row,state.rules),docs:v.docs,review:state.reviews.find(r=>r.key===key),superseded:false,replacedBy:'',replacementKeys:[] as string[],identityNote:''}));
  // A later CSP is authoritative for the same complete, unambiguous period,
  // whether or not its slip explicitly says "annule et remplace".
  // Rate checks are independent of identity resolution. Never infer a missing
@@ -65,7 +65,52 @@ export function flattenSA(state:SAState,active:Set<string>,meetings:Map<string,s
  const identityNote=(r:typeof entries[number],note:string)=>{if(!r.identityNote.includes(note))r.identityNote=[r.identityNote,note].filter(Boolean).join(' ');};
  const groups=new Map<string,typeof entries>();
  for(const r of entries){if(!normSA(r.name))continue;const key=person(r),group=groups.get(key)||[];group.push(r);groups.set(key,group);}
+ // Resolve only source-backed, unambiguous period restructurings before
+ // applying ordinary chronological priority. The code pair, not a changing
+ // job label, identifies the same rate reference for a split declaration.
+ const attachment=(r:SARow)=>JSON.stringify([person(r),normSA(r.agency),normSA(r.college),normSA(r.service)]);
+ const rateContext=(r:SARow)=>JSON.stringify([attachment(r),codeSA(r.family),codeSA(r.grid)]);
+ const strictCoverage=(outer:SARow,inner:SARow)=>covers(outer,inner)&&(outer.start!==inner.start||outer.end!==inner.end);
+ const time=(r:SARow,which:'start'|'end')=>Date.parse(day(r.year,r[which])+'T00:00:00Z');
+ const supersede=(old:typeof entries[number],retained:typeof entries,reason:string)=>{
+  old.superseded=true;old.replacedBy=retained[0].key;old.replacementKeys=retained.map(r=>r.key);old.status='Remplacé';old.reason=reason;
+  for(const r of retained){r.reason=[r.reason,reason].filter(Boolean).join(' ');}
+ };
  for(const group of groups.values()){
+  // Same slip/date: a strictly contained line is redundant if an unchanged,
+  // unique larger declaration covers it and no contradictory peer overlaps.
+  const longest=[...group].sort((a,b)=>(time(b,'end')-time(b,'start'))-(time(a,'end')-time(a,'start'))||a.key.localeCompare(b.key));
+  for(const outer of longest){
+   const date=latest(outer);if(outer.superseded||!date||!complete(outer))continue;
+   const sourceIds=new Set(outer.docs.filter(d=>d.meeting===date).map(d=>d.id));
+   const sameSlip=(a:typeof entries[number])=>latest(a)===date&&a.docs.some(d=>d.meeting===date&&sourceIds.has(d.id));
+   const peers=group.filter(a=>a.key!==outer.key&&!a.superseded&&sameSlip(a)&&attachment(a)===attachment(outer)&&(!periodValid(a)||overlap(a,outer)));
+   const contained=peers.filter(a=>complete(a)&&identity(a)===identity(outer)&&strictCoverage(outer,a)&&sameConditions(a,outer));
+   if(!contained.length||peers.some(a=>!contained.includes(a)))continue;
+   for(const a of contained)supersede(a,[outer],'Même bordereau : période partielle intégralement couverte à emploi et conditions identiques.');
+  }
+  // Later slip: a precise, contiguous partition of an older period replaces
+  // that period, retaining the actual new rows and their source references.
+  // Never synthesize a period, bridge gaps, merge competing rows or infer
+  // equivalence from name alone.
+  const chronological=[...group].sort((a,b)=>latest(a).localeCompare(latest(b))||a.key.localeCompare(b.key));
+  for(const old of chronological){
+   const date=latest(old);if(old.superseded||!date||!complete(old)||!normSA(old.service))continue;
+   const related=group.filter(a=>a.key!==old.key&&!a.superseded&&attachment(a)===attachment(old)&&(!periodValid(a)||overlap(a,old)));
+   if(related.some(a=>!latest(a)||latest(a)===date))continue;
+   const later=related.filter(a=>latest(a)>date);
+   if(later.length<2)continue;
+   const newest=later.map(latest).sort().at(-1)!;
+   const parts=later.filter(a=>latest(a)===newest).sort((a,b)=>time(a,'start')-time(b,'start'));
+   if(parts.length<2||parts.some(a=>!complete(a)||rateContext(a)!==rateContext(old)||!sameConditions(a,old)||!covers(old,a)))continue;
+   const commonDoc=parts[0].docs.some(d=>d.meeting===newest&&parts.every(a=>a.docs.some(x=>x.id===d.id&&x.meeting===newest)));
+   if(!commonDoc||parts[0].start!==old.start||parts.at(-1)!.end!==old.end)continue;
+   if(parts.some((a,i)=>i>0&&time(a,'start')!==time(parts[i-1],'end')+86400000))continue;
+   // Other older overlapping declarations must be resolvable on their own;
+   // do not silently discard any intermediate contradictory statement.
+   if(related.some(a=>latest(a)<newest&&!parts.includes(a)&&!sameConditions(a,old)))continue;
+   supersede(old,parts,'CSP du '+newest+' : période intégralement redécoupée, sans interruption ni contradiction de taux.');
+  }
   const ordered=[...group].sort((a,b)=>latest(a).localeCompare(latest(b)));
   for(const r of ordered){
    if(r.superseded)continue;
@@ -102,7 +147,7 @@ export function flattenSA(state:SAState,active:Set<string>,meetings:Map<string,s
    }
    const a=match;
    const extended=a.start!==r.start||a.end!==r.end;
-   a.superseded=true;a.replacedBy=r.key;a.status='Remplacé';a.reason='Remplacé par la déclaration de la CSP du '+date+(extended?' : période intégralement couverte à taux et conditions identiques.':'.');
+   a.superseded=true;a.replacedBy=r.key;a.replacementKeys=[r.key];a.status='Remplacé';a.reason='Remplacé par la déclaration de la CSP du '+date+(extended?' : période intégralement couverte à taux et conditions identiques.':'.');
    // An older conflict resolved by a later complete statement is recomputed;
    // preserve the source rows and the historical review, not stale warnings.
    Object.assign(r,evaluateSA(r,state.rules));
