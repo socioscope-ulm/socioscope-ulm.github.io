@@ -44,11 +44,11 @@ export function extractCspPages(pages:CspPage[],documentType:'rd'|'cr'='rd',stri
   const rows=lines(pg.items),all=rows.map(r=>r.text).join('\n'),n=normalName(all);const header=rows.filter(r=>r.y>pg.height*.8).map(r=>r.text).join(' ');const md=iso(header);if(md)meetingDates.add(md);
   // Services civils are not GF/NR decisions. Mark their printed slip title
   // separately so the independent annual control can discover the original.
-  const civil=rows.findIndex(r=>r.y>pg.height*.70&&/^SERVICES CIVILS 20\d{2}(?: |$)/.test(normalName(r.text)));
+  const civil=rows.findIndex(r=>r.y>pg.height*.70&&/^SERVICES (?:CIVILS|ACTIFS)\b/.test(normalName(r.text)));
   if(civil>=0){
-   const unit=rows[civil+1],title=rows[civil];
-   const sameHeading=unit&&title.y-unit.y<Math.max(30,pg.height*.05)&&Math.abs(title.items[0].x-unit.items[0].x)<pg.width*.08;
-   const ulm=!!sameHeading&&/\b(?:ULM|UNITE LOGISTIQUE (?:ET )?MAINTENANCE)\b/.test(normalName(unit.text));
+   const title=rows[civil];
+   const heading=rows.slice(civil,civil+5).filter(unit=>title.y-unit.y<Math.max(45,pg.height*.10)&&Math.abs(title.items[0].x-unit.items[0].x)<pg.width*.08).map(unit=>unit.text).join(' ');
+   const ulm=/\b(?:ULM|UNITE LOGISTIQUE (?:ET )?MAINTENANCE)\b/.test(normalName(heading));
    reports.push({page:pg.page,section:ulm?'Services civils':'Autre rubrique',count:0,status:ulm?'empty':'unsupported',note:ulm?'Services civils ULM : à récupérer dans Contrôle services actifs. Aucun mouvement GF/NR.':'Bordereau services civils sans titre ULM confirmé : hors extraction carrière.'});
    continue;
   }
