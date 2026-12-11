@@ -1,3 +1,4 @@
+// Services civils: the latest complete CSP declaration wins for an identical unambiguous period; replaced records remain in history.
 import {servicesActifsGet,servicesActifsWrite} from '../../../lib/services-actifs-store';
 import {cspNameKey} from '../../../lib/csp-rup';
 import {purgeDisabledImport} from '../../../../server/purge-import';
