@@ -235,12 +235,30 @@ test('services civils: explicit later correction replaces only exact period',()=
  assert.equal(result.find(r=>r.rate===60)?.status,'Conforme');
  assert.equal(flattenSA(s,new Set(['csp-old'])).filter(r=>r.superseded).length,0);
 });
-test('services civils: overlapping periods and unmarked documents never erase history',()=>{
+test('services civils: overlapping periods are ambiguous, later complete identical period wins without marker',()=>{
  const s=initialSA();s.docs=[saDoc('csp-old','2026-06-23',[saRow()]),saDoc('csp-new','2026-09-29',[saRow({rate:60,correction:true,start:'01-07'})])];
  let result=flattenSA(s,new Set(['csp-old','csp-new']));
  assert.equal(result.filter(r=>r.superseded).length,0);
  assert.equal(result.filter(r=>r.status==='À vérifier').length,2);
  s.docs[1].rows=[saRow({rate:60})];
  result=flattenSA(s,new Set(['csp-old','csp-new']));
- assert.equal(result.filter(r=>r.superseded).length,0);
+ assert.equal(result.filter(r=>r.superseded).length,1);
+ assert.equal(result.find(r=>!r.superseded)?.rate,60);
+});
+test('services civils: meeting date priority is independent of import order and preserves prior periods',()=>{
+ const s=initialSA();
+ s.docs=[saDoc('csp-new','2026-12-01',[saRow({start:'01-07',rate:60})]),saDoc('csp-old','2026-06-23',[saRow({end:'30-06'}),saRow({start:'01-07'})]),saDoc('csp-mid','2026-09-29',[saRow({start:'01-07',rate:50})])];
+ const result=flattenSA(s,new Set(s.docs.map(d=>d.id)));
+ assert.equal(result.filter(r=>r.superseded).length,2);
+ assert.deepEqual(result.filter(r=>!r.superseded).map(r=>r.rate).sort(),[40,60]);
+});
+test('services civils: same-date conflicts, missing dates, incomplete rates, agency and college changes require review',()=>{
+ for(const [date,patch] of [
+  ['2026-06-23',{rate:60}],['',{rate:60}],['2026-09-29',{rate:null}],['2026-09-29',{rate:60,agency:'AMTO'}],['2026-09-29',{rate:60,college:'Cadres'}]
+ ] as [string,Partial<SARow>][]){
+  const s=initialSA();s.docs=[saDoc('csp-old','2026-06-23',[saRow()]),saDoc('csp-new',date,[saRow(patch)])];
+  const result=flattenSA(s,new Set(['csp-old','csp-new']));
+  assert.equal(result.filter(r=>r.superseded).length,0);
+  assert.equal(result.filter(r=>r.status==='À vérifier').length,2);
+ }
 });
