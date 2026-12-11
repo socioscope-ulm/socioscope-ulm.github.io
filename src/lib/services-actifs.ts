@@ -1,0 +1,44 @@
+// Services civils: independent of career decisions. The published rates are
+// attached to an occupation and a period, not to today's GF/NR.
+export type SARule={family:string;grid:string;label:string;base:number;onCall:number|null;from:string;source:string;page?:number};
+export type SARow={year:number;page:number;line:number;name:string;agency:string;service:string;college:string;job:string;family:string;grid:string;as:string;sd:string;rate:number|null;nature:string;start:string;end:string;note:string};
+export type SADoc={id:string;name:string;rows:SARow[];pages:number[];warnings:string[];saved:string;hash?:string};
+export type SAReview={key:string;reason:string;status:'justified'|'reviewed';date:string};
+export type SAState={revision:string;docs:SADoc[];rules:SARule[];reviews:SAReview[];references:{id:string;name:string;date:string}[]};
+export const normSA=(v:unknown)=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim();
+export const codeSA=(v:unknown)=>{const s=normSA(v).replaceAll(' ','');return /^\d+$/.test(s)?String(+s):s;};
+const seed:[string,string,string,number,number|null,number][]=[
+ ['01V15','','Emplois sédentaires transverses',0,20,2],['10V15','','Emplois sédentaires production',0,20,2],['50V15','','Emplois sédentaires réseaux',0,20,2],
+ ['4','','Services continus transverses',100,null,2],['13','','Services continus production',100,null,2],['53','','Services continus réseaux',100,null,2],['5','','Travail de nuit transverse',100,null,2],['14','','Travail de nuit production',100,null,2],['54','','Travail de nuit réseaux',100,null,2],
+ ['17','1','Agent d’intervention maintenance thermique',100,null,12],['40','25','Technicien exploitation simulateur',40,null,12],['40','26','Télécom hydraulique',40,null,12],['40','27','Télécom centralisé',21,null,12],['40','28','Télécom CNPE',20,40,12],
+ ['40','43','Chargé affaires télécom',26,null,13],['34','45','Manager première ligne maintenance',30,null,13],['34','46','Préparateur ingénierie méthodes',25,null,13],['01V15','76','Chef de projets télécom (sédentaire)',0,null,13],['01V15','77','Expert télécom (sédentaire)',0,null,13],
+ ['103','105','Conducteur transport lourd',80,100,13],['103','106','Contremaître transport lourd',63,83,13],['103','107','Mécanicien / technicien entretien TL',60,null,13],['103','108','Technicien transport lourd',63,83,13],
+ ['41','109','Magasinier',60,80,14],['102','110','Chargé prestations techniques TL',35,null,14],['100','111','Contremaître stockage',40,60,14],['102','112','Chargé étude transport lourd',21,null,14],['15','18','Chargé affaires / méthodes maintenance',59,79,14],['23','19','Agent intervention surveillance maintenance',80,100,14],['31','19BIS','Agent manutention',100,null,14],['20','20','Agent / technicien appui process THF',70,90,14],['15','37','Coordinateur chef de site',55,75,14],['33','38','Inspecteur SIR',36,56,14],['34','57','Préparateur chargé affaires / coordinateur',35,55,14],
+ ['34','95','Contrôleur travaux ODD',50,null,15],['33','96','Contrôleur travaux essais',47,null,15],['33','97','Contrôleur travaux chantiers neufs',45,null,15],['10V15','98','Encadrement (sédentaire)',0,null,15],['10V15','99','Chargé affaires / ingénieur études (sédentaire)',0,null,15],['34','103','MPL services techniques',30,50,15],['10V15','104','MDL / direction (sédentaire)',0,35,15],['19','119','Agent technicien exploitation TAC',70,90,15],['13','135','Agent technicien exploitation',100,100,15],['15','183','Technicien maintenance confirmé HTB',58,null,15],['15','186','Chargé affaires CCG',54,null,15],['36','24','Responsable activité maintenance (RA/RAC)',60,null,15],['34','47','Responsable prestations maintenance',40,null,16],['34','78','Ingénieur réalisation maintenance',25,null,16]
+];
+export const initialSA=():SAState=>({revision:'initial',docs:[],reviews:[],references:[],rules:seed.map(([family,grid,label,base,onCall,page])=>({family,grid,label,base,onCall,from:'2024-06-01',source:'DRH-A 24-28 · taux attribuable (sédentaire = 0)',page}))});
+const day=(year:number,d:string)=>{const m=/^(\d{2})-(\d{2})$/.exec(d);if(!m)return '';const s=year+'-'+m[2]+'-'+m[1];const x=new Date(s+'T00:00:00Z');return Number.isFinite(+x)&&x.toISOString().slice(0,10)===s?s:'';};
+export const rowKey=(r:SARow)=>JSON.stringify([r.year,normSA(r.name),normSA(r.agency),normSA(r.service),normSA(r.college),normSA(r.job),codeSA(r.family),codeSA(r.grid),r.as,r.sd,r.rate,normSA(r.nature),r.start,r.end,normSA(r.note)]);
+export function evaluateSA(r:SARow,rules:SARule[]){
+ const start=day(r.year,r.start),end=day(r.year,r.end);
+ const bad=(reason:string)=>({status:'À vérifier',expected:null as number|null,delta:null as number|null,reason,reference:''});
+ if(!start||!end||start>end||r.rate===null||r.rate<0||r.rate>100||!r.family||!r.name||!r.job)return bad('Données de période, de taux ou de code incomplètes.');
+ const match=rules.filter(x=>codeSA(x.family)===codeSA(r.family)&&codeSA(x.grid)===codeSA(r.grid)).sort((a,b)=>b.from.localeCompare(a.from));
+ const rule=match.find(x=>x.from<=start);
+ if(!rule)return bad('Aucune référence exacte applicable à ce couple famille / grille.');
+ if(match.some(x=>x.from>start&&x.from<=end))return bad('Référentiel modifié pendant la période : découpage à vérifier.');
+ if(r.as&&normSA(r.as)!=='X')return bad('Indicateur AS non reconnu.');
+ if(r.sd&&normSA(r.sd)!=='X')return bad('Indicateur SD non reconnu.');
+ if(r.as&&rule.onCall===null)return bad('Astreinte indiquée mais taux avec astreinte non documenté.');
+ const expected=r.as?rule.onCall!:rule.base,delta=Math.round((r.rate-expected)*100)/100;
+ const nature=normSA(r.nature);
+ const natureMismatch=(r.rate===0&&nature.startsWith('SA '))||(r.rate>0&&nature.startsWith('SSED'));
+ const status=delta<0?'Taux inférieur':delta>0?'Taux supérieur':natureMismatch?'À vérifier':r.as?'Conforme avec astreinte':'Conforme';
+ return {status,expected,delta,reason:[natureMismatch?'Nature des services incohérente avec le taux.':'',r.sd?'SD renseigné : majoration à vérifier.':'',delta>0?'Majoration possible : ne pas réduire automatiquement.':''].filter(Boolean).join(' '),reference:rule.source+(rule.page?' · p. '+rule.page:'')};
+}
+export function annualSA(base:number,months:number){return months>9?100:Math.min(100,Math.round(base*(12-months)/12+10*months));}
+export function flattenSA(state:SAState,active:Set<string>){
+ const map=new Map<string,{row:SARow;docs:{id:string;name:string;page:number;line:number}[]}>();
+ for(const d of state.docs){if(d.id.startsWith('csp-')&&!active.has(d.id))continue;for(const row of d.rows){const key=rowKey(row),old=map.get(key),src={id:d.id,name:d.name,page:row.page,line:row.line};if(old){old.docs.push(src);}else map.set(key,{row,docs:[src]});}}
+ return [...map.entries()].map(([key,v])=>({key,...v.row,...evaluateSA(v.row,state.rules),docs:v.docs,review:state.reviews.find(r=>r.key===key)}));
+}
