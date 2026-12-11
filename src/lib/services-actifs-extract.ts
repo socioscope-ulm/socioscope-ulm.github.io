@@ -10,7 +10,7 @@ async function scan(file:File,progress:(s:string)=>void,consume:(p:Page)=>void){
  const items:Item[]=c.items.filter((i:any)=>typeof i.str==='string'&&i.str.trim()&&Math.abs(i.transform[1])<.1&&Math.abs(i.transform[2])<.1).map((i:any)=>({text:i.str.trim(),x:i.transform[4]*841.68/v.width,y:(v.height-i.transform[5])*595.44/v.height,w:i.width*841.68/v.width,h:i.height*595.44/v.height}));
  consume({page,items});p.cleanup();}}finally{await pdf.destroy();}
 }
-const join=(items:Item[])=>items.sort((a,b)=>a.x-b.x).map(i=>i.text).join(' ').replace(/\s+/g,' ').trim();
+const join=(items:Item[])=>items.sort((a,b)=>Math.abs(a.y-b.y)>2.1?a.y-b.y:a.x-b.x).map(i=>i.text).join(' ').replace(/\s+/g,' ').trim();
 const columns=(items:Item[],bounds:number[])=>{const cells:Item[][]=Array.from({length:bounds.length+1},()=>[]);for(const i of items){let col=0;while(col<bounds.length&&i.x>=bounds[col]-.3)col++;cells[col].push(i);}return cells.map(join);};
 const rate=(v:string)=>/^\d{1,3}(?:[,.]\d+)?%?$/.test(v.trim())?Number(v.replace('%','').replace(',','.')):null;
 export async function readServicesActifs(file:File,progress:(s:string)=>void){
@@ -45,7 +45,7 @@ export async function readServicesActifs(file:File,progress:(s:string)=>void){
 export async function readSAReference(file:File,from:string,progress:(s:string)=>void){
  const rules:SARule[]=[],warnings:string[]=[];
  await scan(file,progress,({page,items})=>{
-  const head=join(items.filter(i=>i.y<110));if(!/SPECIFICITES? DES METIERS/.test(normSA(head)))return;
+  const head=join(items.filter(i=>i.y<75));if(!/SPECIFICITES? DES METIERS/.test(normSA(head)))return;
   const bounds=[105.4,167.2,294.65,340.6,385.85,548.83,591.43,683.5,733.06,783];
   const body=items.filter(i=>i.y>105&&i.y<548&&i.h<15);
   const anchors=body.filter(i=>i.x>=684&&i.x<733&&/^\d{1,3}\s*%$/.test(i.text)).sort((a,b)=>a.y-b.y);
