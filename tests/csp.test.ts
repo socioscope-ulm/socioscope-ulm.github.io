@@ -252,13 +252,44 @@ test('services civils: meeting date priority is independent of import order and 
  assert.equal(result.filter(r=>r.superseded).length,2);
  assert.deepEqual(result.filter(r=>!r.superseded).map(r=>r.rate).sort(),[40,60]);
 });
-test('services civils: same-date conflicts, missing dates, incomplete rates, agency and college changes require review',()=>{
+test('services civils: same-occupation same-date conflicts, missing dates and incomplete rates require review',()=>{
  for(const [date,patch] of [
-  ['2026-06-23',{rate:60}],['',{rate:60}],['2026-09-29',{rate:null}],['2026-09-29',{rate:60,agency:'AMTO'}],['2026-09-29',{rate:60,college:'Cadres'}]
+  ['2026-06-23',{rate:60}],['',{rate:60}],['2026-09-29',{rate:null}]
  ] as [string,Partial<SARow>][]){
   const s=initialSA();s.docs=[saDoc('csp-old','2026-06-23',[saRow()]),saDoc('csp-new',date,[saRow(patch)])];
   const result=flattenSA(s,new Set(['csp-old','csp-new']));
   assert.equal(result.filter(r=>r.superseded).length,0);
   assert.equal(result.filter(r=>r.status==='À vérifier').length,2);
  }
+});
+
+test('services civils: distinct employment contexts of namesakes are checked independently without replacement',()=>{
+ for(const patch of [
+  {agency:'AMTO'},{college:'Cadres'},{service:'Autre service'},{job:'Autre emploi'},{job:'RP',family:'34',grid:'47',rate:40}
+ ] as Partial<SARow>[]){
+  for(const date of ['2026-06-23','2026-09-29']){
+   const s=initialSA();s.docs=[saDoc('csp-old','2026-06-23',[saRow({rate:60})]),saDoc('csp-new',date,[saRow({rate:60,...patch})])];
+   const result=flattenSA(s,new Set(['csp-old','csp-new']));
+   assert.equal(result.length,2);
+   assert.ok(result.every(r=>!r.superseded&&r.status==='Conforme'&&r.identityNote.includes('rattachement professionnel différent')));
+  }
+ }
+});
+test('services civils: homonyms preserve real rate deviations and unknown reference checks',()=>{
+ const s=initialSA();s.docs=[saDoc('csp-old','2026-06-23',[saRow({rate:60})]),saDoc('csp-new','2026-09-29',[saRow({job:'RP',family:'34',grid:'47',rate:30}),saRow({job:'Autre',family:'999',grid:'999',rate:50})])];
+ const result=flattenSA(s,new Set(['csp-old','csp-new']));
+ assert.deepEqual(result.map(r=>r.status),['Conforme','Taux inférieur','À vérifier']);
+ assert.ok(result.every(r=>!r.superseded));
+});
+test('services civils: equal rates for indistinguishable namesakes do not block rate control',()=>{
+ const s=initialSA();s.docs=[saDoc('csp-old','2026-06-23',[saRow({rate:60,note:'A'}),saRow({rate:60,note:'B'})])];
+ const result=flattenSA(s,new Set(['csp-old']));
+ assert.equal(result.length,2);assert.ok(result.every(r=>r.status==='Conforme'&&!r.superseded&&r.identityNote.includes('identité ou doublon')));
+});
+test('services civils: replacement stays within one employment context even with a namesake',()=>{
+ const s=initialSA();s.docs=[saDoc('csp-old','2026-06-23',[saRow(),saRow({agency:'AMTO',rate:60})]),saDoc('csp-new','2026-09-29',[saRow({rate:60})])];
+ const result=flattenSA(s,new Set(['csp-old','csp-new']));
+ assert.equal(result.filter(r=>r.superseded).length,1);
+ assert.ok(result.filter(r=>!r.superseded).every(r=>r.status==='Conforme'));
+ assert.equal(result.find(r=>r.superseded)?.agency,'AMTC');
 });
