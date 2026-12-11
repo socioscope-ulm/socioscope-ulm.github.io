@@ -22,7 +22,8 @@ export const rowKey=(r:SARow)=>JSON.stringify([r.year,normSA(r.name),normSA(r.ag
 export function evaluateSA(r:SARow,rules:SARule[]){
  const start=day(r.year,r.start),end=day(r.year,r.end);
  const bad=(reason:string)=>({status:'À vérifier',expected:null as number|null,delta:null as number|null,reason,reference:''});
- if(!start||!end||start>end||r.rate===null||r.rate<0||r.rate>100||!r.family||!r.name||!r.job)return bad('Données de période, de taux ou de code incomplètes.');
+ if(!start||!end||start>end)return bad(!r.start&&!r.end?'Dates de début et de fin manquantes.':!r.start?'Date de début manquante.':!r.end?'Date de fin manquante.':'Période invalide : vérifier les dates déclarées.');
+ if(r.rate===null||r.rate<0||r.rate>100||!r.family||!r.name||!r.job)return bad('Données de taux ou de code incomplètes.');
  const match=rules.filter(x=>codeSA(x.family)===codeSA(r.family)&&codeSA(x.grid)===codeSA(r.grid)).sort((a,b)=>b.from.localeCompare(a.from));
  const rule=match.find(x=>x.from<=start);
  if(!rule)return bad('Aucune référence exacte applicable à ce couple famille / grille.');
@@ -57,6 +58,12 @@ export function flattenSA(state:SAState,active:Set<string>,meetings:Map<string,s
  const periodValid=(r:SARow)=>!!day(r.year,r.start)&&!!day(r.year,r.end)&&day(r.year,r.start)<=day(r.year,r.end);
  const complete=(r:SARow)=>periodValid(r)&&!!normSA(r.name)&&!!normSA(r.agency)&&!!normSA(r.college)&&!!normSA(r.job)&&!!codeSA(r.family)&&typeof r.rate==='number'&&Number.isFinite(r.rate)&&r.rate>=0&&r.rate<=100&&(!r.as||normSA(r.as)==='X')&&(!r.sd||normSA(r.sd)==='X');
  const overlap=(a:SARow,b:SARow)=>periodValid(a)&&periodValid(b)&&day(a.year,a.start)<=day(b.year,b.end)&&day(b.year,b.start)<=day(a.year,a.end);
+ // Known boundaries may exclude an overlap even when the other date is missing.
+ // Never infer missing dates; an incomplete line cannot prove a contradiction.
+ const possibleOverlap=(a:SARow,b:SARow)=>{
+  const as=day(a.year,a.start),ae=day(a.year,a.end),bs=day(b.year,b.start),be=day(b.year,b.end);
+  return !(as&&be&&as>be||bs&&ae&&bs>ae);
+ };
  // An extension of a declaration can replace an older contained period
  // only if all rate-relevant attributes are unchanged.
  const covers=(newer:SARow,older:SARow)=>periodValid(newer)&&periodValid(older)&&day(newer.year,newer.start)<=day(older.year,older.start)&&day(newer.year,newer.end)>=day(older.year,older.end);
@@ -114,9 +121,13 @@ export function flattenSA(state:SAState,active:Set<string>,meetings:Map<string,s
   }
   const ordered=[...group].sort((a,b)=>latest(a).localeCompare(latest(b)));
   for(const r of ordered){
-   if(r.superseded)continue;
+   if(r.superseded||!periodValid(r))continue;
    const date=latest(r),explicit=r.docs.some(d=>d.correction);
-   const overlapping=group.filter(a=>a.key!==r.key&&!a.superseded&&(!periodValid(a)||!periodValid(r)||overlap(a,r)));
+   const incompletePeers=group.filter(a=>a.key!==r.key&&!a.superseded&&!periodValid(a)&&!distinct(a,r)&&possibleOverlap(a,r));
+   if(incompletePeers.length){
+    identityNote(r,'Autre période incomplète du même rattachement : rapprochement à vérifier séparément, sans modifier le contrôle de cette période.');
+   }
+   const overlapping=group.filter(a=>a.key!==r.key&&!a.superseded&&overlap(a,r));
    const separate=overlapping.filter(a=>distinct(a,r));
    if(separate.length){
     const note='Nom identique, rattachement professionnel différent : taux contrôlés séparément. Identité à distinguer ; aucun remplacement entre ces rattachements.';
@@ -137,7 +148,7 @@ export function flattenSA(state:SAState,active:Set<string>,meetings:Map<string,s
    // For different periods require unchanged conditions and one unambiguous
    // predecessor; overlapping or competing rows remain in review.
    const match=exact.length===1?exact[0]:extensions.length===1?extensions[0]:null;
-   if(!complete(r)||uncertain.length||prior.length!==1||!match){
+   if(!complete(r)||uncertain.length||prior.length!==1||!match||incompletePeers.length){
     const candidates=[...prior,...uncertain];
     if(complete(r)&&candidates.length&&candidates.every(a=>sameRate(a,r)&&complete(a))){
      const note='Déclarations de même taux et période : contrôle du taux indépendant, identité ou doublon à distinguer. Aucun remplacement ambigu.';
