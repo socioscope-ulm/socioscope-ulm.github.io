@@ -43,7 +43,8 @@ const decisions=(await db.prepare('SELECT * FROM agent_decisions ORDER BY create
  const present=withConfirmedPresence(observedData,decisions);
  const projected=includeCsp?projectCsp(present,focusAgentId?cspImports.map(i=>({...i,events:i.events.filter(e=>e.agentId===focusAgentId)})):cspImports,asOf):{data:present,issues:[]};
  if(includeCsp&&projected.data!==present){const known=new Set(present.records.map(r=>r.agentId));const fresh=projected.data.records.filter(r=>r.nni&&!known.has(r.agentId));if(fresh.length){const ids=new Set(fresh.map(r=>r.nni));const enriched=withRupSex({...projected.data,records:fresh},{...rup,records:rup.records.filter(r=>ids.has(r.nni))});const byId=new Map(enriched.records.map(r=>[r.id,r]));projected.data={...projected.data,records:projected.data.records.map(r=>byId.get(r.id)||r)};}}
- return {data:skipCareerEnrichment?projected.data:withRupCareer(projected.data,rup),observedData,decisions,cspImports,cspIssues:projected.issues};}
+ const latestRup=rup.sources.filter(s=>!['review','disabled'].some(k=>s.status?.startsWith(k))).sort((a,b)=>b.date.localeCompare(a.date))[0];
+ return {data:skipCareerEnrichment?projected.data:withRupCareer(projected.data,rup),observedData,decisions,cspImports,cspIssues:projected.issues,latestRup:latestRup?{id:latestRup.id,date:latestRup.date,name:latestRup.name}:undefined};}
 export async function decision(request:Request){await agentAuth(request,true);const b:any=await request.json();if(!['link','unlink','departure','absence','return','dismiss','restore','executive','executive_manual','executive_remove','executive_update','career_rup','career_auto'].includes(b.kind)||typeof b.agent!=='string'||b.agent.length>100||String(b.note||'').length>1000)throw Object.assign(Error('Décision invalide.'),{status:400});const {db}=resources();
 if(b.kind==='career_rup'||b.kind==='career_auto'){
  const nni=normalizeNNI(b.agent);
