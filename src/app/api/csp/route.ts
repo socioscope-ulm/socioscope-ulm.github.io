@@ -1,4 +1,4 @@
-// Services civils: rate conformity is checked against the reference; inconsistent nature labels remain non-blocking observations.
+// Services civils: isolate incomplete periods; valid periods retain their independent rate-control result.
 import {servicesActifsGet,servicesActifsWrite} from '../../../lib/services-actifs-store';
 import {cspNameKey} from '../../../lib/csp-rup';
 import {purgeDisabledImport} from '../../../../server/purge-import';
