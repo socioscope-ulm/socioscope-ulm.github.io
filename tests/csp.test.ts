@@ -317,3 +317,41 @@ test('services civils: an extended period cannot replace an older period with di
  const s=initialSA();s.docs=[saDoc('csp-old','2026-06-23',[saRow({rate:65,sd:'X',end:'07-09'}),saRow({rate:65,sd:'X',start:'08-09'})]),saDoc('csp-new','2026-09-29',[saRow({rate:65,sd:'X'})])];
  assert.equal(flattenSA(s,new Set(s.docs.map(d=>d.id))).filter(r=>r.superseded).length,0);
 });
+
+test('services civils: same-slip contained sedentary period is replaced by the full year',()=>{
+ const s=initialSA();const full=saRow({job:'CONTROLEUR GESTION',family:'01V15',grid:'',rate:0,nature:'SSéd critères 2012'});
+ s.docs=[saDoc('csp-one','2026-06-05',[{...full,end:'17-08'},full])];
+ const result=flattenSA(s,new Set(['csp-one']));
+ assert.equal(result.filter(r=>r.superseded).length,1);
+ assert.equal(result.find(r=>!r.superseded)?.status,'Conforme');
+ assert.equal(result.find(r=>!r.superseded)?.end,'31-12');
+});
+test('services civils: identical contained lines repeated across slips preserve disjoint periods',()=>{
+ const s=initialSA();const rows=[saRow({rate:60,end:'21-01'}),saRow({rate:60,start:'22-01',end:'28-11'}),saRow({rate:60,start:'22-01'})];
+ s.docs=[saDoc('csp-old','2026-06-23',rows),saDoc('csp-new','2026-09-29',rows)];
+ const result=flattenSA(s,new Set(s.docs.map(d=>d.id)));
+ assert.equal(result.length,3);assert.equal(result.filter(r=>r.superseded).length,1);
+ assert.equal(result.find(r=>r.superseded)?.end,'28-11');
+ assert.ok(result.filter(r=>!r.superseded).every(r=>r.status==='Conforme'));
+});
+test('services civils: later contiguous split with same SdM reference replaces whole-year declaration',()=>{
+ const s=initialSA();const full=saRow({job:'TECH DE MAINT',family:'17',grid:'1',rate:100});
+ s.docs=[saDoc('csp-old','2026-06-23',[full]),saDoc('csp-new','2026-09-29',[{...full,end:'30-09'},{...full,start:'01-10',job:'TECH MAIN CONFIRME'}])];
+ const active=new Set(s.docs.map(d=>d.id));const result=flattenSA(s,active);
+ assert.equal(result.filter(r=>r.superseded).length,1);
+ assert.equal(result.find(r=>r.superseded)?.replacementKeys.length,2);
+ assert.ok(result.filter(r=>!r.superseded).every(r=>r.status==='Conforme'));
+ assert.equal(flattenSA(s,new Set(['csp-old'])).find(r=>!r.superseded)?.end,'31-12');
+});
+test('services civils: incomplete, overlapping or contradictory splits do not supersede original',()=>{
+ const full=saRow({job:'TECH DE MAINT',family:'17',grid:'1',rate:100});
+ for(const patch of [{start:'02-10'},{start:'29-09'},{rate:95},{family:'36',grid:'24'},{sd:'X'},{agency:'AMTO'}] as Partial<SARow>[]){
+  const s=initialSA();s.docs=[saDoc('csp-old','2026-06-23',[full]),saDoc('csp-new','2026-09-29',[{...full,end:'30-09'},{...full,start:'01-10',job:'TECH MAIN CONFIRME',...patch}])];
+  assert.equal(flattenSA(s,new Set(s.docs.map(d=>d.id))).filter(r=>r.superseded).length,0);
+ }
+});
+test('services civils: contradictory same-slip contained declarations remain active',()=>{
+ const s=initialSA();s.docs=[saDoc('csp-one','2026-06-05',[saRow({rate:60,end:'17-08'}),saRow({rate:65})])];
+ const result=flattenSA(s,new Set(['csp-one']));
+ assert.equal(result.filter(r=>r.superseded).length,0);assert.ok(result.every(r=>r.status==='À vérifier'));
+});
