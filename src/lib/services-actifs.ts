@@ -1,8 +1,8 @@
 // Services civils: independent of career decisions. The published rates are
 // attached to an occupation and a period, not to today's GF/NR.
 export type SARule={family:string;grid:string;label:string;base:number;onCall:number|null;from:string;source:string;page?:number};
-export type SARow={year:number;page:number;line:number;name:string;agency:string;service:string;college:string;job:string;family:string;grid:string;as:string;sd:string;rate:number|null;nature:string;start:string;end:string;note:string};
-export type SADoc={id:string;name:string;rows:SARow[];pages:number[];warnings:string[];saved:string;hash?:string};
+export type SARow={year:number;page:number;line:number;name:string;agency:string;service:string;college:string;job:string;family:string;grid:string;as:string;sd:string;rate:number|null;nature:string;start:string;end:string;note:string;correction?:boolean};
+export type SADoc={id:string;name:string;rows:SARow[];pages:number[];warnings:string[];saved:string;hash?:string;meeting?:string;readerVersion?:number};
 export type SAReview={key:string;reason:string;status:'justified'|'reviewed';date:string};
 export type SAState={revision:string;docs:SADoc[];rules:SARule[];reviews:SAReview[];references:{id:string;name:string;date:string}[]};
 export const normSA=(v:unknown)=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim();
@@ -37,8 +37,28 @@ export function evaluateSA(r:SARow,rules:SARule[]){
  return {status,expected,delta,reason:[natureMismatch?'Nature des services incohérente avec le taux.':'',r.sd?'SD renseigné : majoration à vérifier.':'',delta>0?'Majoration possible : ne pas réduire automatiquement.':''].filter(Boolean).join(' '),reference:rule.source+(rule.page?' · p. '+rule.page:'')};
 }
 export function annualSA(base:number,months:number){return months>9?100:Math.min(100,Math.round(base*(12-months)/12+10*months));}
-export function flattenSA(state:SAState,active:Set<string>){
- const map=new Map<string,{row:SARow;docs:{id:string;name:string;page:number;line:number}[]}>();
- for(const d of state.docs){if(d.id.startsWith('csp-')&&!active.has(d.id))continue;for(const row of d.rows){const key=rowKey(row),old=map.get(key),src={id:d.id,name:d.name,page:row.page,line:row.line};if(old){old.docs.push(src);}else map.set(key,{row,docs:[src]});}}
- return [...map.entries()].map(([key,v])=>({key,...v.row,...evaluateSA(v.row,state.rules),docs:v.docs,review:state.reviews.find(r=>r.key===key)}));
+export function flattenSA(state:SAState,active:Set<string>,meetings:Map<string,string>=new Map()){
+ type Source={id:string;name:string;page:number;line:number;meeting:string;correction:boolean};
+ const map=new Map<string,{row:SARow;docs:Source[]}>();
+ for(const d of state.docs){if(d.id.startsWith('csp-')&&!active.has(d.id))continue;for(const row of d.rows){const key=rowKey(row),old=map.get(key),src={id:d.id,name:d.name,page:row.page,line:row.line,meeting:meetings.get(d.id)||d.meeting||'',correction:!!row.correction};if(old){old.docs.push(src);}else map.set(key,{row,docs:[src]});}}
+ const entries=[...map.entries()].map(([key,v])=>({key,...v.row,...evaluateSA(v.row,state.rules),docs:v.docs,review:state.reviews.find(r=>r.key===key),superseded:false,replacedBy:''}));
+ const identity=(r:SARow)=>JSON.stringify([r.year,normSA(r.name),normSA(r.agency),normSA(r.college)]);
+ const valid=(r:SARow)=>!!r.name&&!!r.agency&&!!r.college&&!!day(r.year,r.start)&&!!day(r.year,r.end)&&day(r.year,r.start)<=day(r.year,r.end)&&r.rate!==null;
+ const overlap=(a:SARow,b:SARow)=>valid(a)&&valid(b)&&day(a.year,a.start)<=day(b.year,b.end)&&day(b.year,b.start)<=day(a.year,a.end);
+ const latest=(r:typeof entries[number])=>r.docs.map(d=>d.meeting).sort().at(-1)||'';
+ const correctionDate=(r:typeof entries[number])=>r.docs.filter(d=>d.correction&&d.meeting).map(d=>d.meeting).sort().at(-1)||'';
+ const corrections=entries.filter(r=>r.docs.some(d=>d.correction)).sort((a,b)=>correctionDate(a).localeCompare(correctionDate(b)));
+ const flag=(r:typeof entries[number],reason:string)=>{r.status='À vérifier';r.reason=[r.reason,reason].filter(Boolean).join(' ');};
+ for(const r of corrections){
+  if(r.superseded)continue;
+  const date=correctionDate(r);
+  if(!date||!valid(r)){flag(r,'Rectification : date de CSP ou période incomplète. Aucun remplacement automatique.');continue;}
+  const prior=entries.filter(a=>a.key!==r.key&&!a.superseded&&identity(a)===identity(r)&&overlap(a,r)&&latest(a)<date&&!!latest(a));
+  const other=entries.filter(a=>a.key!==r.key&&!a.superseded&&identity(a)===identity(r)&&overlap(a,r)&&(!latest(a)||latest(a)===date));
+  const exact=prior.filter(a=>a.start===r.start&&a.end===r.end);
+  if(other.length||prior.length>1||prior.length&&exact.length!==1){flag(r,'Rectification ambiguë ou période différente : vérifier avant remplacement.');for(const a of [...prior,...other])flag(a,'Recoupement avec un bordereau rectificatif à vérifier.');continue;}
+  if(exact.length===1){const a=exact[0];a.superseded=true;a.replacedBy=r.key;a.status='Remplacé';a.reason='Remplacé par le bordereau rectificatif de la CSP du '+date+'.';r.reason=[r.reason,'Bordereau rectificatif : ancienne situation conservée dans l’historique.'].filter(Boolean).join(' ');}
+  else if(!r.docs.some(d=>!d.correction&&d.meeting&&d.meeting<date))flag(r,'Rectification sans ancienne période identique retrouvée : vérifier le rattachement.');
+ }
+ return entries;
 }
