@@ -56,6 +56,10 @@ export function flattenSA(state:SAState,active:Set<string>,meetings:Map<string,s
  const periodValid=(r:SARow)=>!!day(r.year,r.start)&&!!day(r.year,r.end)&&day(r.year,r.start)<=day(r.year,r.end);
  const complete=(r:SARow)=>periodValid(r)&&!!normSA(r.name)&&!!normSA(r.agency)&&!!normSA(r.college)&&!!normSA(r.job)&&!!codeSA(r.family)&&typeof r.rate==='number'&&Number.isFinite(r.rate)&&r.rate>=0&&r.rate<=100&&(!r.as||normSA(r.as)==='X')&&(!r.sd||normSA(r.sd)==='X');
  const overlap=(a:SARow,b:SARow)=>periodValid(a)&&periodValid(b)&&day(a.year,a.start)<=day(b.year,b.end)&&day(b.year,b.start)<=day(a.year,a.end);
+ // An extension of a declaration can replace an older contained period
+ // only if all rate-relevant attributes are unchanged.
+ const covers=(newer:SARow,older:SARow)=>periodValid(newer)&&periodValid(older)&&day(newer.year,newer.start)<=day(older.year,older.start)&&day(newer.year,newer.end)>=day(older.year,older.end);
+ const sameConditions=(a:SARow,b:SARow)=>a.rate!==null&&a.rate===b.rate&&normSA(a.as)===normSA(b.as)&&normSA(a.sd)===normSA(b.sd)&&normSA(a.nature)===normSA(b.nature);
  const latest=(r:typeof entries[number])=>r.docs.map(d=>d.meeting).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)).sort().at(-1)||'';
  const flag=(r:typeof entries[number],reason:string)=>{r.status='À vérifier';if(!r.reason.includes(reason))r.reason=[r.reason,reason].filter(Boolean).join(' ');};
  const identityNote=(r:typeof entries[number],note:string)=>{if(!r.identityNote.includes(note))r.identityNote=[r.identityNote,note].filter(Boolean).join(' ');};
@@ -82,7 +86,12 @@ export function flattenSA(state:SAState,active:Set<string>,meetings:Map<string,s
     continue;
    }
    const exact=prior.filter(a=>identity(a)===identity(r)&&a.start===r.start&&a.end===r.end&&periodValid(a));
-   if(!complete(r)||uncertain.length||prior.length!==1||exact.length!==1){
+   const extensions=prior.filter(a=>identity(a)===identity(r)&&complete(a)&&covers(r,a)&&sameConditions(a,r));
+   // Keep the existing exact-period priority, including rate corrections.
+   // For different periods require unchanged conditions and one unambiguous
+   // predecessor; overlapping or competing rows remain in review.
+   const match=exact.length===1?exact[0]:extensions.length===1?extensions[0]:null;
+   if(!complete(r)||uncertain.length||prior.length!==1||!match){
     const candidates=[...prior,...uncertain];
     if(complete(r)&&candidates.length&&candidates.every(a=>sameRate(a,r)&&complete(a))){
      const note='Déclarations de même taux et période : contrôle du taux indépendant, identité ou doublon à distinguer. Aucun remplacement ambigu.';
@@ -91,11 +100,13 @@ export function flattenSA(state:SAState,active:Set<string>,meetings:Map<string,s
     const reason='Déclarations concurrentes : période, identité, date de CSP ou données ambiguës. Aucun remplacement automatique.';
     flag(r,reason);for(const a of candidates)flag(a,reason);continue;
    }
-   const a=exact[0];a.superseded=true;a.replacedBy=r.key;a.status='Remplacé';a.reason='Remplacé par la déclaration de la CSP du '+date+'.';
+   const a=match;
+   const extended=a.start!==r.start||a.end!==r.end;
+   a.superseded=true;a.replacedBy=r.key;a.status='Remplacé';a.reason='Remplacé par la déclaration de la CSP du '+date+(extended?' : période intégralement couverte à taux et conditions identiques.':'.');
    // An older conflict resolved by a later complete statement is recomputed;
    // preserve the source rows and the historical review, not stale warnings.
    Object.assign(r,evaluateSA(r,state.rules));
-   r.reason=[r.reason,'CSP la plus récente : ancienne situation conservée dans l’historique.'].filter(Boolean).join(' ');
+   r.reason=[r.reason,extended?'CSP la plus récente : période élargie à taux et conditions identiques ; ancienne situation conservée dans l’historique.':'CSP la plus récente : ancienne situation conservée dans l’historique.'].filter(Boolean).join(' ');
   }
  }
  return entries;
