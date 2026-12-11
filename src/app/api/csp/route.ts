@@ -1,4 +1,4 @@
-// Services civils: resolve contained same-slip periods and fully covered later partitions at unchanged rate conditions.
+// Services civils: rate conformity is checked against the reference; inconsistent nature labels remain non-blocking observations.
 import {servicesActifsGet,servicesActifsWrite} from '../../../lib/services-actifs-store';
 import {cspNameKey} from '../../../lib/csp-rup';
 import {purgeDisabledImport} from '../../../../server/purge-import';
