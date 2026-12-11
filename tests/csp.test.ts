@@ -222,3 +222,25 @@ test('un brouillon CSP peut être désactivé avant suppression sans devenir val
  }
  assert.deepEqual(base,original);
  });
+
+
+import {initialSA,flattenSA,type SARow,type SADoc} from '../src/lib/services-actifs.ts';
+const saRow=(overrides:Partial<SARow>={}):SARow=>({year:2025,page:1,line:1,name:'AGENT TEST',agency:'AMTC',service:'MS',college:'Maîtrise',job:'RA',family:'36',grid:'24',as:'',sd:'',rate:40,nature:'SA critères 2012',start:'01-01',end:'31-12',note:'',...overrides});
+const saDoc=(id:string,meeting:string,rows:SARow[]):SADoc=>({id,name:id,meeting,rows,pages:[1],warnings:[],saved:meeting});
+test('services civils: explicit later correction replaces only exact period',()=>{
+ const s=initialSA();s.docs=[saDoc('csp-old','2026-06-23',[saRow(),saRow({name:'AUTRE AGENT'})]),saDoc('csp-new','2026-09-29',[saRow({rate:60,correction:true})])];
+ const result=flattenSA(s,new Set(['csp-old','csp-new']));
+ assert.equal(result.filter(r=>r.superseded).length,1);
+ assert.equal(result.filter(r=>!r.superseded).length,2);
+ assert.equal(result.find(r=>r.rate===60)?.status,'Conforme');
+ assert.equal(flattenSA(s,new Set(['csp-old'])).filter(r=>r.superseded).length,0);
+});
+test('services civils: overlapping periods and unmarked documents never erase history',()=>{
+ const s=initialSA();s.docs=[saDoc('csp-old','2026-06-23',[saRow()]),saDoc('csp-new','2026-09-29',[saRow({rate:60,correction:true,start:'01-07'})])];
+ let result=flattenSA(s,new Set(['csp-old','csp-new']));
+ assert.equal(result.filter(r=>r.superseded).length,0);
+ assert.equal(result.filter(r=>r.status==='À vérifier').length,2);
+ s.docs[1].rows=[saRow({rate:60})];
+ result=flattenSA(s,new Set(['csp-old','csp-new']));
+ assert.equal(result.filter(r=>r.superseded).length,0);
+});
