@@ -1,4 +1,4 @@
-// Services civils: latest complete declaration wins within the same employment context, including fully covered periods at unchanged rate conditions.
+// Services civils: resolve contained same-slip periods and fully covered later partitions at unchanged rate conditions.
 import {servicesActifsGet,servicesActifsWrite} from '../../../lib/services-actifs-store';
 import {cspNameKey} from '../../../lib/csp-rup';
 import {purgeDisabledImport} from '../../../../server/purge-import';
