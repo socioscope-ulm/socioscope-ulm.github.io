@@ -16,7 +16,7 @@ function csv(rows:NRReportRow[],year:number){
  const url=URL.createObjectURL(new Blob([contents],{type:'text/csv;charset=utf-8'}));
  const a=document.createElement('a');a.href=url;a.download='bilan-nr-ulm-'+year+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-function CspNRAttributedReport(){
+function CspNRAttributedReport({onChanged,externalRevision=0}:{onChanged:()=>void;externalRevision?:number}){
  const [year,setYear]=useState(new Date().getFullYear());
  const [report,setReport]=useState<Report|null>(null);
  const [busy,setBusy]=useState(false);
@@ -43,7 +43,7 @@ function CspNRAttributedReport(){
  const [detailRequest,setDetailRequest]=useState(0);
  const openDetail=(filter:'manual'|'unchecked'|'unresolved'|'outside')=>{setDetailFilter(filter);setShowDetail(true);setPage(0);setDetailRequest(v=>v+1);};
  const edit=(r:AccountedNRRow)=>{setEditing(r);setScope(r.allocationScope);setDraftAgency(r.accountingAgency||(!isNRWithoutAgency(r)?r.agency:''));setRelatedAgency(r.relatedAgency||(!isNRWithoutAgency(r)?r.agency:''));setReason(r.allocationReason||'');setSaveError('');};
- const save=async()=>{if(!editing||saving||attributingAgencyMissing||reasonLength<minimumReasonLength)return;setSaving(true);setSaveError('');try{const res=await fetch('/api/csp',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'set-nr-allocation',rowId:editing.id,agentId:editing.agentId,year,scope,agency:draftAgency,relatedAgency,reason})});const body=await res.json().catch(()=>null);if(!res.ok||body?.ok!==true)throw Error(body?.error||'Classement non enregistré (HTTP '+res.status+').');setEditing(null);setRevision(v=>v+1);}catch(e){setSaveError((e as Error).message);}finally{setSaving(false);}};
+ const save=async()=>{if(!editing||saving||attributingAgencyMissing||reasonLength<minimumReasonLength)return;setSaving(true);setSaveError('');try{const res=await fetch('/api/csp',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'set-nr-allocation',rowId:editing.id,agentId:editing.agentId,year,scope,agency:draftAgency,relatedAgency,reason})});const body=await res.json().catch(()=>null);if(!res.ok||body?.ok!==true)throw Error(body?.error||'Classement non enregistré (HTTP '+res.status+').');setEditing(null);setRevision(v=>v+1);onChanged();}catch(e){setSaveError((e as Error).message);}finally{setSaving(false);}};
  useEffect(()=>{
   if(!editorOpen||catalogAgencies!==null)return;
   let active=true;
@@ -66,7 +66,7 @@ function CspNRAttributedReport(){
    .catch(e=>{if(!controller.signal.aborted)setError((e as Error).message);})
    .finally(()=>{if(!controller.signal.aborted)setBusy(false);});
   return ()=>controller.abort();
- },[hasOpened,year,revision]);
+ },[hasOpened,year,revision,externalRevision]);
  const agencies=useMemo(()=>[...new Set(report?.rows.filter(r=>r.allocationScope==='ulm').map(r=>r.accountingAgency).filter(Boolean)||[])].sort((a,b)=>a.localeCompare(b,'fr')),[report]);
  const allocationAgencies=useMemo(()=>{
   const known=[...(catalogAgencies||[]),...(report?.rows.flatMap(r=>[r.agency,r.accountingAgency,r.relatedAgency])||[])];
@@ -101,7 +101,7 @@ function CspNRAttributedReport(){
    <label>Année<select value={year} onChange={e=>{setYear(Number(e.target.value));setAgency('');setKind('');setPage(0);}}>{years.map(y=><option value={y} key={y}>{y}</option>)}</select></label>
    <label>Agence<select value={agency} onChange={e=>{setAgency(e.target.value);setPage(0);}}><option value="">Toute l’ULM</option>{agencies.map(a=><option value={a} key={a}>{a}</option>)}</select></label>
    <label>Motif<select value={kind} onChange={e=>{setKind(e.target.value);setPage(0);}}><option value="">Tous</option><option value="avancement">Avancement au choix</option><option value="reclassement">Reclassement</option><option value="nomination">Nomination</option><option value="mesure">Mesure salariale</option><option value="posthume">Avancement à titre posthume</option></select></label>
-   <button className="btn" disabled={busy} onClick={()=>setRevision(v=>v+1)}><RefreshCw size={15}/>Actualiser</button>
+   <button className="btn" disabled={busy} onClick={()=>{setRevision(v=>v+1);onChanged();}}><RefreshCw size={15}/>Actualiser</button>
    <button className="btn" disabled={!report||!rows.length} onClick={()=>csv(rows,year)}><Download size={15}/>Exporter CSV</button>
   </div>
   {busy&&<p>Calcul du bilan…</p>}
@@ -147,9 +147,10 @@ function CspNRAttributedReport(){
 
 
 /** Two independent panels, with lazy loading of both reports. */
-export default function CspNRReport(){
+export default function CspNRReport({revision=0}:{revision?:number}={}){
+ const [reportRevision,setReportRevision]=useState(0);
  return <details className="document-folder" aria-label="Bilan de NR">
   <summary><ChevronRight size={16} className="folder-chevron"/><BarChart3 size={20}/><strong>Bilan de NR</strong><span className="badge">2 sous-rubriques</span></summary>
-  <div className="document-folder-content"><CspNRAttributedReport/><NRBudgetPanel/></div>
+  <div className="document-folder-content"><CspNRAttributedReport externalRevision={revision} onChanged={()=>setReportRevision(v=>v+1)}/><NRBudgetPanel revision={revision} reportRevision={reportRevision}/></div>
  </details>;
 }

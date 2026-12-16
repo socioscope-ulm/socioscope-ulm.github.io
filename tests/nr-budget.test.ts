@@ -1,6 +1,9 @@
 import {test} from 'node:test';
+import {calculateNRReport,type NRReportEvent} from '../src/lib/csp-nr-report.ts';
+import {applyNRScopes} from '../src/lib/nr-allocation.ts';
+const event=(id:string,agency:string,nr:number):NRReportEvent=>({id,agentId:'FICTIF-'+id,name:'AGENT FICTIF '+id,kind:'avancement',effective:'2026-01-01',selected:true,approved:true,recordedBefore:{gf:8,nr:120,agency},recordedAfter:{gf:8,nr,agency}});
 import assert from 'node:assert/strict';
-import {aggregateNRHeadcounts,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,nrAgencyKey,remainingNR,theoreticalNR,trackingTotals,validateNRBudget,NR_UNKNOWN_AGENCY} from '../src/lib/nr-budget.ts';
+import {aggregateNRHeadcounts,budgetTrackingRows,budgetTrackingTotals,summarizeNRDistribution,validateNRDistribution,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,nrAgencyKey,remainingNR,theoreticalNR,trackingTotals,validateNRBudget,NR_UNKNOWN_AGENCY} from '../src/lib/nr-budget.ts';
 
 test('annual rate uses percentage points, deducts 0.15 and divides by 2.3',()=>{
  assert.ok(Math.abs(theoreticalNR(1.8,100)!-71.73913043478261)<1e-10);
@@ -63,4 +66,38 @@ test('historical headcounts only exclude executive status documented at that dat
  const rows=[{agentId:'fict-a',nni:'fict-a',agency:'Agence A'},{agentId:'fict-b',nni:'fict-b',agency:'Agence A'},{agentId:'fict-c',nni:'fict-c',agency:'Agence A'}];
  const decisions=[{agent:'fict-a',kind:'executive',note:JSON.stringify({startDate:'2026-01-01'}),created:'2026-04-01T10:00:00Z'},{agent:'fict-b',kind:'executive_update',note:JSON.stringify({startDate:'2024-01-01'}),created:'2026-04-01T10:00:00Z'},{agent:'fict-c',kind:'executive',created:'2026-04-02T10:00:00Z'}];
  assert.deepEqual(aggregateNRHeadcounts(rows,decisions,'2025-12-31'),{agencies:[{agency:'Agence A',effectif:2}],pending:0,executives:1});
+});
+
+
+test('from 2026 distribution follows the annual accounting report, not budget entries',()=>{
+ const report=applyNRScopes(calculateNRReport([{id:'csp-fictif',name:'CSP fictive',date:'2026-03-01',status:'validated',events:[
+  event('1','Agence A',125),event('2','Agence A',130),event('3','Agence B',125),
+  event('4','Agence B',125),event('5','',125),event('6','Agence A',127),
+  {...event('7','Agence A',125),effective:'2025-12-01'}
+ ]},{id:'manual-fictif',name:'Saisie fictive',date:'2026-04-01',status:'validated',manual:true,events:[event('8','Agence nouvelle',125)]}],2026),[]);
+ const rowOutside=report.rows.find(r=>r.agentId==='FICTIF-3')!;
+ const rowReassigned=report.rows.find(r=>r.agentId==='FICTIF-4')!;
+ const scoped=applyNRScopes(report,[{rowId:rowOutside.id,agentId:rowOutside.agentId,scope:'outside_ulm',reason:'Attribution externe fictive'},{rowId:rowReassigned.id,agentId:rowReassigned.agentId,scope:'ulm',agency:'AGÉNCE A',reason:'Attribution rectifiée fictive'}]);
+ const distribution=summarizeNRDistribution(scoped);
+ assert.ok(validateNRDistribution(distribution));
+ assert.equal(distribution.totalUlm,5);
+ assert.equal(distribution.totalOutside,1);
+ assert.equal(distribution.totalToClarify,1);
+ assert.equal(distribution.toVerify,1);
+ assert.deepEqual(distribution.agencies,[{agency:'Agence A',distributed:4},{agency:'Agence nouvelle',distributed:1}]);
+ const budget={...emptyNRBudget(2026),unitAllocated:20,unitDistributed:99,headcounts:{asOf:'2026-03-01',sourceDate:'2026-03-01',sourceLabel:'Photographie fictive',agencies:[{agency:'Agence A',effectif:30},{agency:'Agence B',effectif:20}],pending:0,executives:0},tracking:[{agency:'AGENCE A',allocated:10,distributed:42},{agency:'Agence B',allocated:5,distributed:9}]};
+ const before=JSON.stringify(budget);
+ const tracking=budgetTrackingRows(budget,distribution);
+ assert.deepEqual(tracking,[{agency:'AGENCE A',allocated:10,distributed:4},{agency:'Agence B',allocated:5,distributed:0},{agency:'Agence nouvelle',allocated:null,distributed:1}]);
+ assert.equal(budgetTrackingTotals(tracking,budget,distribution).remaining,15);
+ assert.equal(budgetTrackingTotals(tracking,budget,distribution).distributed,5);
+ const missing=budgetTrackingRows(budget,null);
+ assert.ok(missing.every(r=>r.distributed===null));
+ assert.equal(budgetTrackingTotals(missing,budget,null).remaining,null);
+ assert.equal(budgetTrackingTotals(missing,budget,null).distributed,null);
+ const history={...budget,year:2025};
+ assert.equal(budgetTrackingRows(history,distribution)[0].distributed,42);
+ assert.equal(budgetTrackingTotals(budgetTrackingRows(history,distribution),history,distribution).distributed,99);
+ assert.equal(JSON.stringify(budget),before);
+ assert.equal(validateNRDistribution({...distribution,totalUlm:6}),false);
 });
