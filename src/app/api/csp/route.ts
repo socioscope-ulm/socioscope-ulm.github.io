@@ -65,14 +65,16 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
   const year=p.has('year')?Number(p.get('year')):Number(today.slice(0,4));
   if(!validNRYear(year))fail('Année de calcul NR invalide.');
   const referenceDate=nrBudgetReferenceDate(year);
-  if(referenceDate>today)fail('Les effectifs de clôture au 31/12/'+year+' ne sont pas encore disponibles. Le suivi des enveloppes reste possible.',409);
-  // Read only the published individual photograph: no rolling CSP projection.
-  const {data,decisions}=await agentData(true,undefined,referenceDate,false);
-  const base=latestAnnual(data,referenceDate);
-  if(!base||base.date!==referenceDate||!base.primary)fail('Aucune photographie complète d’effectifs validée au 31/12/'+year+'. Importer la photographie de clôture pour calculer les NR théoriques. Le suivi des enveloppes reste possible.',404);
+  if(year>Number(today.slice(0,4)))fail('Aucun fichier individuel de '+year+' n’est encore disponible. Le suivi des enveloppes reste possible.',409);
+  const cutoff=today<referenceDate?today:referenceDate;
+  // Only actual individual files from year N, never an extrapolated CSP
+  // situation or a file from another year. Prefer the latest complete file.
+  const {data,decisions}=await agentData(true,undefined,cutoff,false);
+  const base=latestAnnual({...data,sources:data.sources.filter(s=>s.date.startsWith(year+'-')&&s.primary)},cutoff);
+  if(!base||!base.primary)fail('Aucun fichier individuel complet et validé pour '+year+'. Importer un fichier individuel de cette année pour calculer les NR théoriques. Le suivi des enveloppes reste possible.',404);
   const rows=snapshot(data,base.id);
-  if(!rows.length)fail('La photographie de clôture ne contient aucun agent.',409);
-  const headcounts={asOf:referenceDate,sourceDate:base.date,sourceLabel:base.label,...aggregateNRHeadcounts(rows,decisions,referenceDate)};
+  if(!rows.length)fail('Le fichier individuel de référence ne contient aucun agent.',409);
+  const headcounts={asOf:base.date,sourceDate:base.date,sourceLabel:base.label,...aggregateNRHeadcounts(rows,decisions,base.date)};
   return Response.json({headcounts},{headers:{'Cache-Control':'no-store'}});
  }
  if(p.get('nrReport')==='1'||p.get('nrBudget')==='distributed'){
@@ -150,7 +152,7 @@ export async function PATCH(request:Request){try{
   if(budget.headcounts&&!isNRYearEndHeadcounts(budget.headcounts,budget.year)){
    const existing=await resources().bucket.get('nr-budgets/'+budget.year+'.json');
    const previous=existing?await existing.json<unknown>():null;
-   if(!validateNRBudget(previous)||previous.year!==budget.year||JSON.stringify(cleanNRBudget(previous).headcounts)!==JSON.stringify(budget.headcounts))fail('Les effectifs de référence doivent correspondre à la photographie de clôture du 31/12/'+budget.year+'.');
+   if(!validateNRBudget(previous)||previous.year!==budget.year||JSON.stringify(cleanNRBudget(previous).headcounts)!==JSON.stringify(budget.headcounts))fail('Les effectifs de référence doivent provenir d’un fichier individuel de '+budget.year+', sans projection glissante.');
   }
   await resources().bucket.put('nr-budgets/'+budget.year+'.json',JSON.stringify(budget),{httpMetadata:{contentType:'application/json'}});
   return Response.json({ok:true,budget},{headers:{'Cache-Control':'no-store'}});
