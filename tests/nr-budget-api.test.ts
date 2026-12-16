@@ -4,16 +4,31 @@ import {build} from 'esbuild';
 import {emptyNRBudget} from '../src/lib/nr-budget.ts';
 import {createCachedRead} from '../server/result-cache.ts';
 
-test('annual NR budget API is admin-only, stores aggregates per year and uses the closest complete individual file of the selected year',async()=>{
+test('annual NR budget API is admin-only, stores aggregates per year and uses the closest document or rolling population with recorded provenance',async()=>{
  const objects=new Map<string,string>();
  const event={id:'one',name:'AGENT FICTIF',agentId:'FA0011',kind:'avancement',effective:'2026-01-01',selected:true,approved:true,recordedBefore:{gf:8,nr:120,agency:'Agence A'},recordedAfter:{gf:8,nr:125,agency:'Agence A'}};
  const documents=[{id:'csp-fictif-1',name:'Document fictif',date:'2026-03-01',status:'validated',created:'2026-03-01T10:00:00Z',detail:JSON.stringify({kind:'csp',documentType:'rd',events:[event]})}];
  const calls:any[]=[];
  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Paris',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
  const currentYear=Number(today.slice(0,4));
- (globalThis as any).__nrBudgetFixture={objects,documents,calls,today};
+ const currentRupDate=currentYear+'-11-30',recentIndividualDate=today>=currentRupDate?currentYear+'-09-30':today;
+ const archive={sources:[
+  {id:'rup-tie',name:'RUP fictif égalité',date:'2025-12-31',status:'validated',count:1},
+  {id:'rup-archive',name:'RUP fictif de janvier',date:'2024-01-15',status:'validated',count:2},
+  {id:'rup-excluded',name:'RUP fictif désactivé',date:'2023-12-31',status:'validated',count:1}
+ ],records:[
+  {source:'rup-tie',nni:'ZA0001',agence:'Agence C'},
+  {source:'rup-archive',nni:'ZA0002',agence:'Agence B'},
+  {source:'rup-archive',nni:'ZA0002',agence:'Agence B'},
+  {source:'rup-excluded',nni:'ZA0003',agence:'Agence C'}
+ ]};
+ const rupImports=[{id:'rup-import-fictif',name:'RUP fictif importé',date:'2024-12-31',status:'validated',count:3,detail:JSON.stringify({kind:'rup'})},{id:'rup-current-fictif',name:'RUP fictif de novembre',date:currentRupDate,status:'validated',count:2,detail:JSON.stringify({kind:'rup'})}];
+ const rupObjects=new Map([['agents/rup-import-fictif/records.json',JSON.stringify([{nni:'ZA0004',agence:'Agence C'},{nni:'ZA0004',agence:'Agence C'},{nni:'ZA0005',agence:'Agence B'}])],['agents/rup-current-fictif/records.json',JSON.stringify([{nni:'ZA0006',agence:'Agence B'},{nni:'ZA0007',agence:'Agence B'}])]]);
+ (globalThis as any).__nrBudgetFixture={objects,documents,calls,today,recentIndividualDate,archive,rupImports,rupObjects};
  const bundle=await build({entryPoints:[new URL('../src/app/api/csp/route.ts',import.meta.url).pathname],bundle:true,write:false,platform:'node',format:'esm',plugins:[{name:'nr-budget-fixture',setup(build){
   build.onResolve({filter:/\/(store|agents-store)(\.ts)?$/},a=>({path:a.path.split('/').at(-1)!.replace('.ts',''),namespace:'nr-fixture'}));
+  build.onResolve({filter:/\/seeds(\.ts)?$/},()=>({path:'seeds',namespace:'nr-seed-fixture'}));
+  build.onLoad({filter:/.*/,namespace:'nr-seed-fixture'},()=>({contents:'export const rupSeedText=JSON.stringify(globalThis.__nrBudgetFixture.archive);export async function loadSeeds(){}'}));
   build.onResolve({filter:/\/storage(\.ts)?$/},()=>({path:'storage',namespace:'nr-storage-fixture'}));
   build.onLoad({filter:/.*/,namespace:'nr-storage-fixture'},()=>({contents:'export const db={};export const bucket={};'}));
   build.onLoad({filter:/.*/,namespace:'nr-fixture'},a=>({resolveDir:new URL('..',import.meta.url).pathname,contents:a.path==='agents-store'?`
@@ -21,13 +36,14 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
    export async function agentAuth(req,write=false){const error=accessError(req,write);if(error)throw Object.assign(Error((await error.json()).error),{status:error.status});}
    export const agentError=e=>Response.json({error:e.message},{status:e.status||500});
    export async function cspIdentityData(data){return data;}
-   export async function agentData(...args){globalThis.__nrBudgetFixture.calls.push(args);return {decisions:[],data:{sources:[
+   export async function agentData(...args){globalThis.__nrBudgetFixture.calls.push(args);return {decisions:[],cspImports:[{id:'csp-rolling-fictif',name:'CSP fictive',date:'2022-12-01',status:'validated',documentType:'rd',events:[{id:'rolling-mutation',agentId:'Z00007',name:'AGENT FICTIF C',kind:'mutation',effective:'2022-12-01',selected:true,approved:true,page:1,gfDelta:0,gfBefore:7,gfAfter:7,nrBefore:110,nrAfter:110,agency:'Agence C'}]}],data:{sources:[
     {id:'annual',primary:true,date:'2025-12-31',label:'Photographie fictive'},
+    {id:'old-2022',primary:true,date:'2022-10-31',label:'Fichier individuel fictif ancien'},
     {id:'earlier-2024',primary:true,date:'2024-06-30',label:'Photographie fictive ancienne'},
     {id:'older',primary:true,date:'2024-12-30',label:'Photographie antérieure fictive'},
     {id:'partial-2024',primary:false,status:'validated',date:'2024-12-31',label:'Photographie partielle fictive'},
     {id:'disabled-2024',primary:true,status:'disabled',date:'2024-12-31',label:'Photographie désactivée fictive'},
-    {id:'current',primary:true,date:globalThis.__nrBudgetFixture.today,label:'Fichier individuel fictif courant'},
+    {id:'current',primary:true,date:globalThis.__nrBudgetFixture.recentIndividualDate,label:'Fichier individuel fictif courant'},
     {id:'projected',primary:true,kind:'csp',date:globalThis.__nrBudgetFixture.today,label:'Projection fictive'},
     {id:'future',primary:true,date:'2100-12-31',label:'Fichier futur fictif'},
     {id:'partial',primary:false,status:'validated',date:'2023-12-31',label:'Photographie partielle fictive'}
@@ -38,11 +54,12 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
     {agentId:'fict-c',nni:'fict-c',source:'older',agency:'Agence B'},
     {agentId:'fict-a',nni:'fict-a',source:'earlier-2024',agency:'Agence A'},
     {agentId:'fict-b',nni:'fict-b',source:'current',agency:'Agence A'},
-    {agentId:'fict-c',nni:'fict-c',source:'projected',agency:'Agence B'}
+    {agentId:'fict-c',nni:'fict-c',source:'projected',agency:'Agence B'},
+    {id:'fict-old',agentId:'Z00007',nni:'Z00007',name:'AGENT FICTIF C',source:'old-2022',agency:'Agence A',gf:7,nr:110,row:1}
    ],events:[],issues:[],updated:''}};}
   `:`
-   export function resources(){const objects=globalThis.__nrBudgetFixture.objects;return {db:{prepare(query){return {bind(){return this;},async all(){return {results:query.includes('agent_imports')?globalThis.__nrBudgetFixture.documents:[]};}};}},bucket:{
-    async get(key){return objects.has(key)?{json:async()=>JSON.parse(objects.get(key))}:null;},
+   export function resources(){const objects=globalThis.__nrBudgetFixture.objects;return {db:{prepare(query){return {bind(){return this;},async all(){const fixture=globalThis.__nrBudgetFixture;return {results:query.includes('rup_source_exclusions')?[{source_id:'rup-excluded'}]:query.includes('WHERE date >=')?fixture.rupImports:query.includes('agent_imports')?fixture.documents:[]};}};}},bucket:{
+    async get(key){return objects.has(key)?{json:async()=>JSON.parse(objects.get(key))}:globalThis.__nrBudgetFixture.rupObjects.has(key)?{json:async()=>JSON.parse(globalThis.__nrBudgetFixture.rupObjects.get(key))}:null;},
     async put(key,value){objects.set(key,value);}
    }};}
   `}));
@@ -69,24 +86,38 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  assert.deepEqual((await (await get('nrBudget=1&year=2027')).json()).budget,emptyNRBudget(2027));
  const response=await get('nrBudget=headcounts&year=2025');assert.equal(response.status,200);
  const {headcounts}=await response.json();
- assert.equal(headcounts.asOf,'2025-12-31');assert.equal(headcounts.sourceDate,'2025-12-31');
+ assert.equal(headcounts.asOf,'2025-12-31');assert.equal(headcounts.sourceDate,'2025-12-31');assert.equal(headcounts.basis,'individual');assert.equal(headcounts.referenceDate,'2025-12-31');
  assert.deepEqual(calls.at(-1),[true,undefined,'2025-12-31',false]);
  const previousYearResponse=await get('nrBudget=headcounts&year=2024');assert.equal(previousYearResponse.status,200);
  const previousPhoto=(await previousYearResponse.json()).headcounts;
- assert.equal(previousPhoto.sourceDate,'2024-12-30');
- assert.equal(previousPhoto.asOf,'2024-12-30');
- assert.deepEqual(previousPhoto.agencies,[{agency:'Agence B',effectif:1}]);
+ assert.equal(previousPhoto.sourceDate,'2024-12-31');
+ assert.equal(previousPhoto.asOf,'2024-12-31');
+ assert.equal(previousPhoto.basis,'rup');
+ assert.deepEqual(previousPhoto.agencies,[{agency:'Agence B',effectif:1},{agency:'Agence C',effectif:1}]);
  assert.deepEqual(calls.at(-1),[true,undefined,'2024-12-31',false]);
+ const archiveResponse=await get('nrBudget=headcounts&year=2023');assert.equal(archiveResponse.status,200);
+ const archivePhoto=(await archiveResponse.json()).headcounts;
+ assert.equal(archivePhoto.basis,'rup');assert.equal(archivePhoto.sourceDate,'2024-01-15');
+ assert.equal(archivePhoto.referenceDate,'2023-12-31');
+ assert.deepEqual(archivePhoto.agencies,[{agency:'Agence B',effectif:1}]);
+ const rollingResponse=await get('nrBudget=headcounts&year=2022');assert.equal(rollingResponse.status,200);
+ const rollingPhoto=(await rollingResponse.json()).headcounts;
+ assert.equal(rollingPhoto.basis,'rolling');assert.equal(rollingPhoto.asOf,'2022-12-31');
+ assert.equal(rollingPhoto.sourceDate,'2022-10-31');
+ assert.deepEqual(rollingPhoto.agencies,[{agency:'Agence C',effectif:1}]);
+ assert.deepEqual(calls.at(-1),[true,undefined,'2022-12-31',false]);
  const currentResponse=await get('nrBudget=headcounts&year='+currentYear);assert.equal(currentResponse.status,200);
  const currentPhoto=(await currentResponse.json()).headcounts;
- assert.equal(currentPhoto.sourceDate,today);
- assert.equal(currentPhoto.asOf,today);
- assert.deepEqual(currentPhoto.agencies,[{agency:'Agence A',effectif:1}]);
+ const nearby=today>=currentRupDate;
+ assert.equal(currentPhoto.sourceDate,nearby?currentRupDate:recentIndividualDate);
+ assert.equal(currentPhoto.asOf,nearby?currentRupDate:today);
+ assert.equal(currentPhoto.basis,nearby?'rup':'rolling');
+ assert.deepEqual(currentPhoto.agencies,[{agency:nearby?'Agence B':'Agence A',effectif:nearby?2:1}]);
  assert.deepEqual(calls.at(-1),[true,undefined,today,false]);
- assert.equal((await get('nrBudget=headcounts&year=2023')).status,404);
- const callCount=calls.length;
- assert.equal((await get('nrBudget=headcounts&year=2100')).status,409);
- assert.equal(calls.length,callCount);
+ const futureResponse=await get('nrBudget=headcounts&year=2100');assert.equal(futureResponse.status,200);
+ const futurePhoto=(await futureResponse.json()).headcounts;
+ assert.equal(futurePhoto.basis,'rolling');assert.equal(futurePhoto.asOf,today);
+ assert.equal(futurePhoto.referenceDate,'2100-12-31');
  assert.equal((await get('nrBudget=headcounts&year=abc')).status,400);
  assert.deepEqual(headcounts.agencies,[{agency:'Agence A',effectif:2},{agency:'Agence B',effectif:1}]);
  const budget={...emptyNRBudget(2027),rate:1.8,weighting:10,unitDistributed:4,tracking:[{agency:'Agence A',allocated:5,distributed:3}]};
@@ -116,6 +147,12 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  const refreshedHistory={...historyBudget,headcounts:previousPhoto};
  assert.equal((await save(refreshedHistory)).status,200);
  assert.deepEqual((await (await get('nrBudget=1&year=2024')).json()).budget,refreshedHistory);
+ const rollingBudget={...emptyNRBudget(2022),headcounts:rollingPhoto};
+ assert.equal((await save(rollingBudget)).status,200);
+ assert.deepEqual((await (await get('nrBudget=1&year=2022')).json()).budget,rollingBudget);
+ const archiveBudget={...emptyNRBudget(2023),headcounts:archivePhoto};
+ assert.equal((await save(archiveBudget)).status,200);
+ assert.deepEqual((await (await get('nrBudget=1&year=2023')).json()).budget,archiveBudget);
  const oldRolling={...emptyNRBudget(2026),headcounts:{...headcounts,asOf:'2026-06-30'},unitAllocated:20};
  objects.set('nr-budgets/2026.json',JSON.stringify(oldRolling));
  const existing={...oldRolling,unitAllocated:25};
