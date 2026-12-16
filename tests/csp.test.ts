@@ -394,3 +394,42 @@ test('services civils: complete conflicting dates still require review even with
  const result=flattenSA(s,new Set(['csp-one']));
  assert.ok(result.every(r=>r.status==='À vérifier'&&!r.superseded));
 });
+
+
+// Same-date awards with an identical count are not duplicates when their
+// independently validated documentary intervals form a consecutive chain.
+function careerAward(id:string,before:number,after:number,patch:Partial<CspEvent>={}):CspEvent{
+ return event({id,kind:'avancement',gfDelta:undefined,gfBefore:9,gfAfter:9,nrBefore:before,nrAfter:after,nrSteps:(after-before)/5,approved:true,recordedBefore:{gf:9,nr:before},recordedAfter:{gf:9,nr:after},...patch});
+}
+function careerDoc(id:string,date:string,type:'cr'|'rd',events:CspEvent[],evidenceEvents=events):CspImport{
+ return imported(events,{id,name:id,date,created:date,status:'validated',documentType:type,evidenceEvents});
+}
+test('career replay applies two confirmed successive +1 NR awards even if ODJ and RD have the same January effect date',()=>{
+ const first=careerAward('first',200,205),second=careerAward('second',205,210,{recordedAfter:undefined,acknowledgedByDocument:{id:'rd2',eventId:'relative',name:'RD 2',page:1,documentType:'rd'}});
+ const docs=[careerDoc('rd2','2026-11-13','rd',[careerAward('relative',205,210,{gfBefore:undefined,gfAfter:undefined,nrBefore:undefined,nrAfter:undefined,recordedAfter:undefined})]),
+  careerDoc('odj1','2026-03-05','cr',[first]),careerDoc('odj2','2026-11-13','cr',[],[second]),
+  careerDoc('rd1','2026-03-05','rd',[careerAward('duplicate',200,205,{gfBefore:undefined,gfAfter:undefined,nrBefore:undefined,nrAfter:undefined})])];
+ const immutable=structuredClone(docs);
+ for(const source of [docs,docs.toReversed()]){const result=projectCsp(base,source,'2026-12-16');assert.equal(current(result.data).nr,210);assert.deepEqual(result.issues,[]);}
+ assert.equal(snapshot(base,'annual')[0].nr,200);assert.deepEqual(docs,immutable);
+ const withoutProof=docs.map(d=>d.id==='odj2'?{...d,status:'disabled:validated'}:d);
+ assert.equal(current(projectCsp(base,withoutProof,'2026-12-16').data).nr,205);
+ const contradictory=docs.map(d=>d.id==='rd2'?{...d,events:d.events.map(e=>({...e,recordedBefore:{gf:9,nr:215}})),evidenceEvents:d.events.map(e=>({...e,recordedBefore:{gf:9,nr:215}}))}:d);
+ assert.equal(current(projectCsp(base,contradictory,'2026-12-16').data).nr,205);
+});
+test('career replay keeps exact ODJ/RD duplicates as a single NR and handles three consecutive distinct awards',()=>{
+ const first=careerAward('same',200,205);
+ const copies=[careerDoc('a','2026-03-05','cr',[first]),careerDoc('b','2026-06-05','cr',[{...first,id:'copy'}])];
+ assert.equal(current(projectCsp(base,copies,'2026-12-16').data).nr,205);
+ const chain=[careerDoc('one','2026-03-05','cr',[first]),careerDoc('two','2026-06-05','cr',[careerAward('second',205,210)]),careerDoc('three','2026-09-05','cr',[careerAward('third',210,215)])].map((d,i)=>({...d,created:'2026-12-0'+(3-i)}));
+ assert.equal(current(projectCsp(base,chain,'2026-12-16').data).nr,215);
+});
+test('career replay replaces a linked earlier posthumous award with its explicitly approved correction',()=>{
+ const earlier='2026-10-27T10:00:00Z',later='2026-10-29T10:00:00Z';
+ const old=careerAward('old',200,210,{kind:'posthume',approvedAt:earlier,acknowledgedByDocument:{id:'rd',eventId:'rd-old',name:'RD',page:1,documentType:'rd'}});
+ const replacement=careerAward('new',200,220,{kind:'posthume',approvedAt:later});
+ const rd=careerAward('rd-old',200,210,{kind:'posthume',approvedAt:earlier,nrBefore:undefined,nrAfter:undefined,gfBefore:undefined,gfAfter:undefined});
+ const docs=[careerDoc('rd','2026-03-20','rd',[rd]),careerDoc('odj','2026-03-20','cr',[replacement],[old,replacement])];
+ const result=projectCsp(base,docs,'2026-12-16');assert.equal(current(result.data).nr,220);assert.deepEqual(result.issues,[]);
+ assert.deepEqual(docs[1].evidenceEvents,[old,replacement]);
+});
