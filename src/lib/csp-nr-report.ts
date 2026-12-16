@@ -1,7 +1,7 @@
 /** Lecture comptable des NR gagnés : aucun effet sur la projection ou la validation CSP. */
 export type NRReportEvent = {
   id:string; name:string; agentId?:string; kind:string; effective:string; selected?:boolean;
-  approved?:boolean; candidacy?:boolean; nonRetained?:boolean; nonRetainedByRD?:unknown;
+  approved?:boolean; approvedAt?:string; candidacy?:boolean; nonRetained?:boolean; nonRetainedByRD?:unknown;
   acknowledgedByDocument?:{id?:string;eventId?:string;[key:string]:unknown}; acknowledgedByRD?:unknown;
   agency?:string; job?:string; team?:string; reference?:string; gfDelta?:number;
   gfBefore?:number; gfAfter?:number; nrBefore?:number; nrAfter?:number; nrSteps?:number;
@@ -13,7 +13,7 @@ export type NRReportRow = {
  id:string;agentId:string;name:string;effective:string;agency:string;
  kind:string;motif:string;beforeNR:number|null;afterNR:number|null;
  beforeGF:number|null;afterGF:number|null;nr:number|null;source:'csp'|'manual';
- documentId:string;document:string;meetingDate:string;supportingDocument?:string;justification:'écart NR'|'nombre de NR déclaré'|'à vérifier';
+ documentId:string;document:string;meetingDate:string;supportingDocument?:string;reconciledRowIds?:string[];justification:'écart NR'|'nombre de NR déclaré'|'à vérifier';
 };
 const labels:Record<string,string>={avancement:'Avancement au choix',reclassement:'Reclassement',nomination:'Nomination',mesure:'Mesure salariale',posthume:'Avancement à titre posthume'};
 const hasNR=(x:unknown):x is number=>typeof x==='number'&&Number.isInteger(x)&&x>=0&&x<=1000&&x%5===0;
@@ -95,6 +95,69 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
   if(!odjProofForRd.has(match.rd.id+':'+match.event.id))
    odjProofForRd.set(match.rd.id+':'+match.event.id,odj.name);
  }
+ // Reconcile approved ODJ/RD salary awards without changing their history.
+ // Same NNI and meeting, kind, effective date and a unique counterpart are
+ // required; punctuation differences in the name are not a second person.
+ const alreadyReportedRd=new Set<string>();
+ const rdProofForOdj=new Map<string,{name:string;rowId:string}>();
+ const directIntervalForOdj=new Set<string>();
+ const sameKnown=(a:unknown,b:unknown)=>a===undefined||a===null||a===b;
+ const absent=(v:unknown)=>v===undefined||v===null;
+ const nameTokens=(s:string)=>normalized(s).replace(/[^A-Z0-9]+/g,' ').trim();
+ const sameMovement=(a:NRReportEvent,b:NRReportEvent)=>!!a.agentId&&a.agentId===b.agentId&&
+  nameTokens(a.name)===nameTokens(b.name)&&a.kind===b.kind&&a.effective===b.effective;
+ const explicitAward=(e:NRReportEvent)=>hasNR(e.nrBefore)&&hasNR(e.nrAfter)&&
+  e.nrAfter>e.nrBefore&&Number.isInteger(e.nrSteps)&&e.nrSteps===(e.nrAfter-e.nrBefore)/5;
+ const confirmedAward=(e:NRReportEvent)=>hasGF(e.recordedBefore?.gf)&&e.recordedAfter?.gf===e.recordedBefore.gf&&
+  hasNR(e.recordedBefore?.nr)&&hasNR(e.recordedAfter?.nr)&&
+  e.recordedAfter.nr-e.recordedBefore.nr===e.nrSteps!*5;
+ for(const odj of odjDocs.filter(d=>!d.manual))for(const e of odj.events||[]){
+  const odjKey=odj.id+':'+e.id;
+  if(alreadyReportedOdj.has(odjKey)||!approved(e)||!['avancement','posthume'].includes(e.kind)||!e.agentId||
+     !/^\d{4}-\d{2}-\d{2}$/.test(e.effective)||!explicitAward(e)||
+     !hasGF(e.recordedBefore?.gf)||!sameKnown(e.gfDelta,0)||
+     !sameKnown(e.gfAfter,e.gfBefore??e.recordedBefore.gf))continue;
+  const sameAward=(v:NRReportEvent)=>approved(v)&&sameMovement(e,v);
+  // A second independent award in either source makes the pairing ambiguous.
+  const odjPeers=odjDocs.filter(d=>!d.manual&&d.date===odj.date).flatMap(d=>(d.events||[]).filter(sameAward));
+  const rdPeers=rdDocs.filter(d=>!d.manual&&d.date===odj.date).flatMap(d=>(d.events||[]).filter(sameAward).map(event=>({doc:d,event})));
+  if(odjPeers.length!==1||rdPeers.length!==1)continue;
+  const {doc:rd,event:v}=rdPeers[0],rdKey=rd.id+':'+v.id;
+  const gf=e.recordedBefore.gf;
+  if(alreadyReportedRd.has(rdKey)||v.recordedBefore?.gf!==gf||
+     !sameKnown(v.gfBefore,gf)||!sameKnown(v.gfAfter,gf)||!sameKnown(v.recordedAfter?.gf,gf)||!sameKnown(v.gfDelta,0)||
+     e.reference&&v.reference&&e.reference!==v.reference||
+     !isNRWithoutAgency({nr:1,agency:agencyOf(e)})&&!isNRWithoutAgency({nr:1,agency:agencyOf(v)})&&normalized(agencyOf(e))!==normalized(agencyOf(v)))continue;
+  // A relative RD validated after the ODJ may carry the ODJ's already
+  // attained NR as BEFORE, with no RD AFTER. The confirmed ODJ delta and
+  // its documentary interval must independently prove the same award size,
+  // even where the stored historical classification precedes the printed one.
+  const repeatedRelative=v.nrSteps===e.nrSteps&&absent(v.nrAfter)&&absent(v.recordedAfter?.nr)&&
+   sameKnown(v.nrBefore,e.nrBefore)&&confirmedAward(e)&&v.recordedBefore?.nr===e.recordedAfter?.nr;
+  // A unique posthumous award with matching declared count on both pieces:
+  // if neither has recorded AFTER, mixing the earlier stored BEFORE with
+  // the printed AFTER inflates the award. Use the complete explicit interval.
+  const incompletePosthumous=e.kind==='posthume'&&v.nrSteps===e.nrSteps&&
+   absent(e.recordedAfter?.nr)&&absent(v.recordedAfter?.nr)&&absent(v.nrAfter)&&absent(v.nrBefore)&&
+   hasNR(e.recordedBefore?.nr)&&v.recordedBefore?.nr===e.recordedBefore.nr&&sameKnown(e.gfBefore,gf);
+  // A later validated posthumous correction in the same ODJ can replace a
+  // shorter RD award. Require the exact earlier acknowledged ODJ/RD pair,
+  // the same starting classification, explicit old AND new intervals,
+  // and a strictly later approval. Never choose the larger number by default.
+  const earlierPosthumous=e.kind==='posthume'&&confirmedAward(e)&&e.recordedBefore.nr===e.nrBefore&&
+   e.recordedAfter?.nr===e.nrAfter&&absent(v.nrBefore)&&absent(v.nrAfter)&&
+   confirmedAward(v)&&v.recordedBefore?.nr===e.nrBefore&&v.nrSteps!==e.nrSteps?
+   (odj.events||[]).filter(old=>old!==e&&old.selected===true&&old.approved===true&&sameMovement(e,old)&&
+    old.acknowledgedByDocument?.id===rd.id&&old.acknowledgedByDocument.eventId===v.id&&
+    explicitAward(old)&&old.nrBefore===e.nrBefore&&old.nrAfter===v.recordedAfter?.nr&&old.nrSteps===v.nrSteps&&
+    sameKnown(old.gfBefore,gf)&&sameKnown(old.gfAfter,gf)&&
+    Number.isFinite(Date.parse(e.approvedAt||''))&&Date.parse(e.approvedAt!)>Date.parse(old.approvedAt||'')&&
+    Date.parse(e.approvedAt!)>Date.parse(v.approvedAt||'')):[];
+  if(!repeatedRelative&&!incompletePosthumous&&earlierPosthumous.length!==1)continue;
+  alreadyReportedRd.add(rdKey);
+  rdProofForOdj.set(odjKey,{name:rd.name,rowId:rdKey});
+  if(incompletePosthumous)directIntervalForOdj.add(odjKey);
+ }
  // A previously validated exceptional allocation at unchanged GF may be
  // carried forward in the NR before/after of a later GF repositioning.
  // Because it is the same interval on the same effective date, counting the
@@ -151,10 +214,12 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
  for(const doc of [...documents.filter(d=>!d.manual),...documents.filter(d=>d.manual)]){
   if(doc.status!=='validated')continue;
   for(const e of doc.events||[]){
-   if(alreadyReportedOdj.has(doc.id+':'+e.id)||gfRepositionWithoutNewNr.has(doc.id+':'+e.id))continue;
+   if(alreadyReportedOdj.has(doc.id+':'+e.id)||alreadyReportedRd.has(doc.id+':'+e.id)||gfRepositionWithoutNewNr.has(doc.id+':'+e.id))continue;
    if(e.selected!==true||e.approved!==true||e.candidacy||e.nonRetained||e.nonRetainedByRD||e.acknowledgedByDocument||e.acknowledgedByRD||!Object.hasOwn(labels,e.kind)||!/^\d{4}-\d{2}-\d{2}$/.test(e.effective)||Number(e.effective.slice(0,4))!==year)continue;
    let beforeNR:number|null=hasNR(e.recordedBefore?.nr)?e.recordedBefore.nr:hasNR(e.nrBefore)?e.nrBefore:null;
-   const afterNR=hasNR(e.recordedAfter?.nr)?e.recordedAfter.nr:hasNR(e.nrAfter)?e.nrAfter:null;
+   const directInterval=directIntervalForOdj.has(doc.id+':'+e.id);
+   if(directInterval)beforeNR=e.nrBefore!;
+   const afterNR=directInterval?e.nrAfter!:hasNR(e.recordedAfter?.nr)?e.recordedAfter.nr:hasNR(e.nrAfter)?e.nrAfter:null;
    const beforeGF=hasGF(e.recordedBefore?.gf)?e.recordedBefore.gf:hasGF(e.gfBefore)?e.gfBefore:null;
    const afterGF=hasGF(e.recordedAfter?.gf)?e.recordedAfter.gf:hasGF(e.gfAfter)?e.gfAfter:null;
    // In historical RD nominations, gfDelta may be absent even when the
@@ -200,9 +265,10 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
    const signature=JSON.stringify([agentId||normalized(e.name),e.kind,e.effective,beforeNR,afterNR,nr,beforeGF,afterGF]);
    if(signatures.has(signature))continue;
    signatures.add(signature);
+   const rdProof=rdProofForOdj.get(doc.id+':'+e.id);
    rows.push({id:doc.id+':'+e.id,agentId,name:e.name,effective:e.effective,agency:agencyOf(e),kind:e.kind,motif:labels[e.kind],beforeNR,afterNR,beforeGF,afterGF,nr,
     source:doc.manual?'manual':'csp',documentId:doc.id,document:doc.name,meetingDate:doc.date,
-    supportingDocument:odjProofForRd.get(doc.id+':'+e.id),justification});
+    supportingDocument:rdProof?.name||odjProofForRd.get(doc.id+':'+e.id),...(rdProof?{reconciledRowIds:[rdProof.rowId]}:{}),justification});
   }
  }
  // A later validated confirmation may only contain the already attained
@@ -225,3 +291,4 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
  const totalManual=counted.filter(r=>r.source==='manual').reduce((s,r)=>s+r.nr!,0);
  return {year,rows,totalCsp,totalManual,total:totalCsp+totalManual,toVerify:rows.filter(r=>r.nr===null).length,agents:new Set(counted.map(r=>r.agentId||normalized(r.name))).size};
 }
+
