@@ -264,3 +264,12 @@ test('Le titre Accord Parcours mandatés est conservé sans contaminer les ligne
  assert.equal(readCspRowAnnotations(mixed,420,mixed.items.filter(i=>i.y===325)).bordereauTitle,undefined);
  assert.equal(readCspRowAnnotations(mixed,420,mixed.items.filter(i=>i.y===325)).observations,'Accord Moyens bénévoles');
 });
+
+
+test('Le titre Accord Moyens bénévoles est conservé même sans colonne observations',()=>{
+ const pg=page([cell('ACCORD MOYENS BENEVOLES',25,472,250),
+  cell('NOM PRENOM',40,420,115),cell('GF',450,420,24),cell('NR',610,420,40),
+  cell('EXEMPLE ALICE',40,375,120)]);
+ const ann=readCspRowAnnotations(pg,420,pg.items.filter(i=>i.y===375));
+ assert.match(ann.bordereauTitle||'',/ACCORD MOYENS BENEVOLES/);
+});
