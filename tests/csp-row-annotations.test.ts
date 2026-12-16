@@ -250,3 +250,17 @@ test('Une valeur de pagination historique ne bloque pas la relecture de la vraie
  const missing=enrichQuarterlyAnnotations(original,[]);
  assert.equal(missing[0].observations,undefined);
 });
+
+
+test('Le titre Accord Parcours mandatés est conservé sans contaminer les lignes voisines',()=>{
+ const pg=page([cell('ACCORD PARCOURS DES MANDATÉS',25,472,250),
+  cell('NOM PRENOM',40,420,115),cell('GF',450,420,24),cell('NR',610,420,40),
+  cell('EXEMPLE ALICE',40,375,120)]);
+ const ann=readCspRowAnnotations(pg,420,pg.items.filter(i=>i.y===375));
+ assert.match(ann.bordereauTitle||'',/ACCORD PARCOURS DES MANDATÉS/);
+ const mixed=page([cell('NOM PRENOM',40,420,115),cell('GF',450,420,24),cell('OBSERVATIONS',810,420,100),
+  cell('EXEMPLE ALICE',40,375,120),cell('Accord Parcours des Mandatés',810,375,130),
+  cell('EXEMPLE BERNARD',40,325,120),cell('Accord Moyens bénévoles',810,325,130)]);
+ assert.equal(readCspRowAnnotations(mixed,420,mixed.items.filter(i=>i.y===325)).bordereauTitle,undefined);
+ assert.equal(readCspRowAnnotations(mixed,420,mixed.items.filter(i=>i.y===325)).observations,'Accord Moyens bénévoles');
+});
