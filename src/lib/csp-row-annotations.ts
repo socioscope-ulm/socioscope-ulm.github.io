@@ -1,4 +1,4 @@
-import {isParcoursMandatesText} from './csp-nr-report.ts';
+import {isNRAgreementText} from './csp-nr-report.ts';
 import {normalName} from './agents.ts';
 import {cleanCspPrintedCell,isCspPageFooter} from './csp-quarterly-document-text.ts';
 import type {CspPage,CspTextItem} from './csp-extract.ts';
@@ -46,7 +46,7 @@ export function readCspRowAnnotations(page:CspPage,headerY:number,band:CspTextIt
  // The title is above the table; never use another agent's observation
  // to classify every row in the same bordereau.
  const title=text(page.items.filter(i=>i.y>headerY+35&&!isCspPageFooter(i,page)));
- if(isParcoursMandatesText(title))result.bordereauTitle=title;
+ if(isNRAgreementText(title))result.bordereauTitle=title;
  if(!titled.length||!band.length)return result;
  const markers=header.filter(i=>otherHeader(i.str));
  for(const h of titled){
