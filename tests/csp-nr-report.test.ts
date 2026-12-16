@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calculateNRReport,isNRWithoutAgency,type NRReportDocument,type NRReportEvent} from '../src/lib/csp-nr-report.ts';
+import {calculateNRReport,isNRWithoutAgency,isNRAgreementText,nrPotLabel,type NRReportDocument,type NRReportEvent} from '../src/lib/csp-nr-report.ts';
 const event=(overrides:Partial<NRReportEvent>={}):NRReportEvent=>({id:'1',name:'AGENT FICTIF',agentId:'AAA111',kind:'avancement',effective:'2026-01-01',selected:true,approved:true,recordedBefore:{nr:200,gf:10,agency:'AMT EST'},recordedAfter:{nr:205,gf:10,agency:'AMT EST'},...overrides});
 const doc=(events:NRReportEvent[],extra:Partial<NRReportDocument>={}):NRReportDocument=>({id:'csp-1',name:'CSP fictive',date:'2026-06-01',status:'validated',events,...extra});
 test('1 NR attribué et agence historique',()=>{const r=calculateNRReport([doc([event()])],2026);assert.equal(r.total,1);assert.equal(r.rows[0].agency,'AMT EST');assert.equal(r.agents,1);});
@@ -330,7 +330,7 @@ test('Une correction posthume validée plus tard remplace uniquement son ancienn
  assert.equal(calculateNRReport([{...odj,events:[old,replacement,{...replacement,id:'third'}]},rd],2026).total,6);
 });
 
-test('Le pot Parcours mandatés ventile sans changer le nombre de NR',()=>{
+test('Le pot commun Parcours mandatés et Moyens bénévoles ventile sans changer le nombre de NR',()=>{
  const docs=[doc([
   event({id:'m1',observations:'Accord Parcours des Mandatés'}),
   event({id:'m2',name:'AUTRE AGENT',agentId:'BBB222',kind:'reclassement',movementReason:'Reclassement accord parcours mandatés',recordedAfter:{nr:210,gf:11}}),
@@ -341,8 +341,8 @@ test('Le pot Parcours mandatés ventile sans changer le nombre de NR',()=>{
  ])];
  const r=calculateNRReport(docs,2026);
  assert.equal(r.total,6);
- assert.equal(r.rows.filter(r=>r.pot==='parcours_mandates').reduce((v,r)=>v+r.nr!,0),4);
- assert.equal(r.rows.filter(r=>r.pot==='ordinary').reduce((v,r)=>v+r.nr!,0),2);
+ assert.equal(r.rows.filter(r=>r.pot==='parcours_mandates').reduce((v,r)=>v+r.nr!,0),5);
+ assert.equal(r.rows.filter(r=>r.pot==='ordinary').reduce((v,r)=>v+r.nr!,0),1);
  assert.equal(r.rows.length,5);
 });
 test('Un motif ODJ lié au RD est transmis uniquement à la décision correspondante',()=>{
@@ -354,4 +354,23 @@ test('Un motif ODJ lié au RD est transmis uniquement à la décision correspond
  assert.equal(report.rows.find(r=>r.id==='rd:rd-b')?.pot,'ordinary');
  const later=calculateNRReport([odj,{...rd,date:'2026-07-01'}],2026);
  assert.equal(later.rows.find(r=>r.id==='rd:rd-a')?.pot,'ordinary');
+});
+
+
+test('Les deux accords sont reconnus dans les motifs, observations et titres, avec exclusions explicites',()=>{
+ for(const phrase of ['Accord moyens bénévoles','ACCORD MOYENS BENEVOLES','Accord Parcours des Mandatés - Accord Moyens bénévoles','Avancement au choix au titre de l’accord moyens bénévoles'])
+  assert.equal(isNRAgreementText(phrase),true,phrase);
+ for(const phrase of ['Hors accord moyens bénévoles','Sans accord moyens bénévoles','Hors accord parcours mandatés','Bénévolat','Avancement au choix'])
+  assert.equal(isNRAgreementText(phrase),false,phrase);
+ assert.match(nrPotLabel({pot:'parcours_mandates'}),/Parcours mandatés et Moyens bénévoles/);
+ const odj=doc([event({id:'moyens',bordereauTitle:'ACCORD MOYENS BÉNÉVOLES',acknowledgedByDocument:{id:'rd',eventId:'a'}})],{id:'odj',documentType:'cr'});
+ const rd=doc([event({id:'a'}),event({id:'b',recordedBefore:{nr:205,gf:10},recordedAfter:{nr:210,gf:10}})],{id:'rd',documentType:'rd'});
+ const report=calculateNRReport([odj,rd],2026);
+ assert.equal(report.total,2);
+ assert.equal(report.rows.find(r=>r.id==='rd:a')?.pot,'parcours_mandates');
+ assert.equal(report.rows.find(r=>r.id==='rd:b')?.pot,'ordinary');
+ const both=calculateNRReport([doc([event({movementReason:'Accord Parcours des Mandatés - Accord Moyens bénévoles'})])],2026);
+ assert.equal(both.total,1);
+ assert.equal(both.rows.length,1);
+ assert.equal(both.rows[0].pot,'parcours_mandates');
 });
