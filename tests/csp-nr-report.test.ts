@@ -329,3 +329,29 @@ test('Une correction posthume validée plus tard remplace uniquement son ancienn
  assert.equal(calculateNRReport([{...odj,events:[old,{...replacement,approvedAt:earlier}]},rd],2026).total,6);
  assert.equal(calculateNRReport([{...odj,events:[old,replacement,{...replacement,id:'third'}]},rd],2026).total,6);
 });
+
+test('Le pot Parcours mandatés ventile sans changer le nombre de NR',()=>{
+ const docs=[doc([
+  event({id:'m1',observations:'Accord Parcours des Mandatés'}),
+  event({id:'m2',name:'AUTRE AGENT',agentId:'BBB222',kind:'reclassement',movementReason:'Reclassement accord parcours mandatés',recordedAfter:{nr:210,gf:11}}),
+  event({id:'m3',name:'AGENT TROIS',agentId:'CCC333',bordereauTitle:'Avancements accord parcours mandatés'}),
+  event({id:'m4',name:'AGENT QUATRE',agentId:'DDD444',observations:'Accord Moyens bénévoles'}),
+  event({id:'m5',name:'AGENT CINQ',agentId:'EEE555',observations:'Hors accord parcours mandatés'}),
+  event({id:'m6',name:'AGENT SIX',agentId:'FFF666',observations:'Accord Parcours des Mandatés',recordedAfter:{nr:200,gf:11}}),
+ ])];
+ const r=calculateNRReport(docs,2026);
+ assert.equal(r.total,6);
+ assert.equal(r.rows.filter(r=>r.pot==='parcours_mandates').reduce((v,r)=>v+r.nr!,0),4);
+ assert.equal(r.rows.filter(r=>r.pot==='ordinary').reduce((v,r)=>v+r.nr!,0),2);
+ assert.equal(r.rows.length,5);
+});
+test('Un motif ODJ lié au RD est transmis uniquement à la décision correspondante',()=>{
+ const odj=doc([event({id:'odj',observations:'Accord Parcours des Mandatés',acknowledgedByDocument:{id:'rd',eventId:'rd-a'}})],{id:'odj',documentType:'cr'});
+ const rd=doc([event({id:'rd-a'}),event({id:'rd-b',recordedBefore:{nr:205,gf:10},recordedAfter:{nr:210,gf:10}})],{id:'rd',documentType:'rd'});
+ const report=calculateNRReport([odj,rd],2026);
+ assert.equal(report.total,2);
+ assert.equal(report.rows.find(r=>r.id==='rd:rd-a')?.pot,'parcours_mandates');
+ assert.equal(report.rows.find(r=>r.id==='rd:rd-b')?.pot,'ordinary');
+ const later=calculateNRReport([odj,{...rd,date:'2026-07-01'}],2026);
+ assert.equal(later.rows.find(r=>r.id==='rd:rd-a')?.pot,'ordinary');
+});
