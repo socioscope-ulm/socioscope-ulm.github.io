@@ -1,8 +1,9 @@
+import {isParcoursMandatesText} from './csp-nr-report.ts';
 import {normalName} from './agents.ts';
 import {cleanCspPrintedCell,isCspPageFooter} from './csp-quarterly-document-text.ts';
 import type {CspPage,CspTextItem} from './csp-extract.ts';
 
-export type CspRowAnnotations={movementReason?:string;observations?:string};
+export type CspRowAnnotations={movementReason?:string;observations?:string;bordereauTitle?:string};
 const mid=(i:CspTextItem)=>i.x+i.width/2;
 const normalized=(s:string)=>normalName(s);
 const reasonHeader=(s:string)=>/^MOTIFS?(?:\s|$)/.test(normalized(s));
@@ -41,9 +42,13 @@ export function readCspRowAnnotations(page:CspPage,headerY:number,band:CspTextIt
  // Limit the search to the header zone: never scan the actual person rows.
  const header=page.items.filter(i=>i.str.trim()&&i.y>=headerY-34&&i.y<=headerY+65);
  const titled=header.filter(i=>reasonHeader(i.str)||observationHeader(i.str));
- if(!titled.length||!band.length)return {};
- const markers=header.filter(i=>otherHeader(i.str));
  const result:CspRowAnnotations={};
+ // The title is above the table; never use another agent's observation
+ // to classify every row in the same bordereau.
+ const title=text(page.items.filter(i=>i.y>headerY+35&&!isCspPageFooter(i,page)));
+ if(isParcoursMandatesText(title))result.bordereauTitle=title;
+ if(!titled.length||!band.length)return result;
+ const markers=header.filter(i=>otherHeader(i.str));
  for(const h of titled){
   const x=mid(h);
   const left=[...markers].filter(i=>mid(i)<x-13).sort((a,b)=>mid(b)-mid(a))[0];
@@ -66,3 +71,4 @@ export function readCspRowAnnotations(page:CspPage,headerY:number,band:CspTextIt
  }
  return result;
 }
+
