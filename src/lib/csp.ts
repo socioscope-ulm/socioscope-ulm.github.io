@@ -1,3 +1,4 @@
+import {calculateNRReport} from './csp-nr-report.ts';
 import {pendingAdmissionId,isPendingAdmission,isPendingLinkedTitularisation,findApprovedPendingAdmission,resolvePendingAdmissions} from './csp-pending-admission.ts';
 import {reclassementEvent,reclassementReferenceSupported} from './csp-reclassement-reference.ts';
 import {nominationReferenceSupported} from './csp-nomination-reference.ts';
@@ -308,8 +309,108 @@ export function prepareCsp(data:AgentData,events:CspEvent[],prior:CspImport[]=[]
  return resolved.map(e=>results.get(e.id)!);
 }
 export function summary(r:Partial<AgentRecord>){return {gf:r.gf,nr:r.nr,agency:r.agency,job:r.job,team:r.team,...(r.nrProvisional?{nrProvisional:true}:{})};}
+// Career replay and the individual history must distinguish real consecutive
+// awards from copies of the same decision. Do not change cspKey (used by the
+// import/validation workflow) or the approved documentary records.
+export type CareerEvidence={id:string;name:string;eventId:string;page:number;superseded?:boolean};
+type CareerEvent=CspEvent&{careerEvidence?:CareerEvidence[]};
+export function reconcileCareerImports(imports:CspImport[]):{imports:CspImport[];keys:Map<string,string>}{
+ type Ref={doc:CspImport;event:CspEvent};
+ const refKey=(r:Ref)=>r.doc.id+':'+r.event.id;
+ const proof=(r:Ref):CareerEvidence=>({id:r.doc.id,name:r.doc.name,eventId:r.event.id,page:r.event.page});
+ const approved=(e:CspEvent)=>e.approved===true&&e.selected&&!e.candidacy&&!cspNonRetained(e)&&!!e.agentId&&!cspExtractionIssue(e);
+ const docs=imports.filter(d=>d.status==='validated');
+ const groups=new Map<string,Ref[]>(),evidence=new Map<string,Ref[]>();
+ const groupKey=(e:CspEvent)=>e.kind==='posthume'?JSON.stringify([e.agentId,e.kind,e.effective]):cspKey(e);
+ const eligible=(e:CspEvent)=>approved(e)&&['avancement','posthume'].includes(e.kind)&&!e.projectionFrom&&!e.note?.startsWith('Saisie administrative manuelle · ');
+ for(const doc of docs)for(const event of doc.events)if(eligible(event)&&!event.acknowledgedByDocument&&!event.acknowledgedByRD){
+  const k=groupKey(event),rs=groups.get(k)||[];rs.push({doc,event});groups.set(k,rs);
+ }
+ for(const doc of docs)for(const event of doc.evidenceEvents||doc.events)if(eligible(event)){
+  const k=groupKey(event);if(!groups.has(k))continue;
+  const rs=evidence.get(k)||[];rs.push({doc,event});evidence.set(k,rs);
+ }
+ const replacements=new Map<string,CareerEvent>(),removed=new Set<string>(),added=new Map<string,CareerEvent[]>(),keys=new Map<string,string>();
+ const remove=(r:Ref)=>removed.add(refKey(r));
+ const materialize=(r:Ref,event:CareerEvent,activeRefs:Ref[])=>{
+  // Use the actual ODJ as the source of the printed interval, even when it
+  // was considered acknowledged by a relative RD. No write to either source.
+  const {acknowledgedByDocument,acknowledgedByRD,...copy}=event;
+  if(activeRefs.some(a=>refKey(a)===refKey(r))){replacements.set(refKey(r),copy);removed.delete(refKey(r));}
+  else {const list=added.get(r.doc.id)||[];list.push(copy);added.set(r.doc.id,list);}
+ };
+ const sameKnown=(x:unknown,y:unknown)=>x===undefined||x===null||x===y;
+ for(const [key,activeRefs] of groups){
+  if(activeRefs.length<2)continue;
+  const all=evidence.get(key)||[];
+  if(activeRefs[0].event.kind==='posthume'){
+   // Reuse the accounting rule for the *explicitly linked* old posthumous
+   // ODJ/RD superseded by a later approval. Never choose the largest award.
+   const byDoc=new Map<string,CspImport>();
+   for(const r of all){const d=byDoc.get(r.doc.id)||{...r.doc,events:[]};d.events.push(r.event);byDoc.set(d.id,d);}
+   const report=calculateNRReport([...byDoc.values()],Number(activeRefs[0].event.effective.slice(0,4)));
+   for(const row of report.rows){
+    if(row.kind!=='posthume'||!row.reconciledRowIds?.length)continue;
+    const primary=activeRefs.find(r=>refKey(r)===row.id);
+    if(!primary||primary.doc.documentType!=='cr')continue;
+    const obsolete=activeRefs.filter(r=>r.doc.documentType==='rd'&&row.reconciledRowIds!.includes(refKey(r))&&cspNRSteps(r.event)!==cspNRSteps(primary.event));
+    if(obsolete.length!==1)continue;
+    const old=obsolete[0];remove(old);
+    replacements.set(refKey(primary),{...primary.event,careerEvidence:[{...proof(old),superseded:true}]});
+   }
+   continue;
+  }
+  // Require a coherent documentary chain of different, consecutive NR
+  // intervals. Every active representation must belong to a proven meeting.
+  // Incomplete or ambiguous same-meeting evidence is left to the old checks.
+  const meetings=new Map<string,Ref[]>();for(const r of all){const rs=meetings.get(r.doc.date)||[];rs.push(r);meetings.set(r.doc.date,rs);}
+  type Interval={odj:Ref;refs:Ref[];gf:number;before:number;after:number};
+  const intervals:Interval[]=[];let ambiguous=false;
+  for(const [date,refs] of meetings){
+   const activeHere=activeRefs.filter(r=>r.doc.date===date);if(!activeHere.length)continue;
+   const odjs=refs.filter(r=>r.doc.documentType==='cr'),rds=refs.filter(r=>r.doc.documentType==='rd');
+   if(odjs.length!==1||rds.length>1){ambiguous=true;break;}
+   const odj=odjs[0],e=odj.event,gf=e.gfBefore,before=e.nrBefore,after=e.nrAfter,steps=cspNRSteps(e);
+   if(!Number.isInteger(gf)||!Number.isInteger(before)||!Number.isInteger(after)||!Number.isInteger(steps)||steps!<1||after!==before!+steps!*5||
+      !sameKnown(e.gfDelta,0)||!sameKnown(e.gfAfter,gf)||!sameKnown(e.recordedBefore?.gf,gf)||!sameKnown(e.recordedBefore?.nr,before)||
+      !sameKnown(e.recordedAfter?.gf,gf)||!sameKnown(e.recordedAfter?.nr,after)){ambiguous=true;break;}
+   const complete=e.recordedBefore?.gf===gf&&e.recordedBefore?.nr===before&&e.recordedAfter?.gf===gf&&e.recordedAfter?.nr===after;
+   const rd=rds[0],v=rd?.event;
+   if(v){
+    const matches=(a:CspEvent,b:Ref)=>!a.acknowledgedByDocument&&!a.acknowledgedByRD||
+     (a.acknowledgedByDocument||a.acknowledgedByRD)?.id===b.doc.id&&(a.acknowledgedByDocument||a.acknowledgedByRD)?.eventId===b.event.id;
+    if(cspNameKey(v.name)!==cspNameKey(e.name)||!matches(e,rd)||!matches(v,odj)||!sameKnown(v.gfDelta,0)||
+       !sameKnown(v.gfBefore,gf)||!sameKnown(v.gfAfter,gf)||!sameKnown(v.nrBefore,before)||!sameKnown(v.nrAfter,after)||
+       !sameKnown(v.recordedBefore?.gf,gf)||!sameKnown(v.recordedAfter?.gf,gf)||!sameKnown(v.recordedAfter?.nr,after)||
+       !(v.recordedBefore?.nr===before||complete&&v.recordedBefore?.nr===after&&v.recordedAfter?.nr===undefined)||
+       e.reference&&v.reference&&e.reference!==v.reference){ambiguous=true;break;}
+   }else if(!complete||e.acknowledgedByDocument||e.acknowledgedByRD){ambiguous=true;break;}
+   if(activeHere.some(r=>!refs.some(v=>refKey(v)===refKey(r)))){ambiguous=true;break;}
+   intervals.push({odj,refs:activeHere,gf:gf!,before:before!,after:after!});
+  }
+  if(ambiguous||intervals.reduce((n,r)=>n+r.refs.length,0)!==activeRefs.length)continue;
+  const unique=new Map<string,Interval[]>();for(const row of intervals){const k=JSON.stringify([row.gf,row.before,row.after]),rs=unique.get(k)||[];rs.push(row);unique.set(k,rs);}
+  const chain=[...unique.values()].sort((a,b)=>a[0].before-b[0].before);
+  if(chain.length<2||chain.some((rs,i)=>i>0&&(rs[0].gf!==chain[i-1][0].gf||rs[0].before!==chain[i-1][0].after)))continue;
+  for(const rs of chain){
+   const {odj,gf,before,after}=rs[0];const activeHere=rs.flatMap(r=>r.refs);
+   const sources=rs.flatMap(r=>meetings.get(r.odj.doc.date)||[]).filter(r=>refKey(r)!==refKey(odj));
+   for(const r of activeHere)remove(r);
+   materialize(odj,{...odj.event,gfBefore:gf,gfAfter:gf,nrBefore:before,nrAfter:after,
+    recordedBefore:{...odj.event.recordedBefore,gf,nr:before},recordedAfter:{...odj.event.recordedAfter,gf,nr:after},
+    careerEvidence:sources.map(proof)},activeHere);
+   keys.set(refKey(odj),key+':'+JSON.stringify([gf,before,after]));
+  }
+ }
+ if(!removed.size&&!replacements.size&&!added.size)return {imports,keys};
+ return {imports:imports.map(doc=>({...doc,events:[...doc.events.filter(e=>!removed.has(doc.id+':'+e.id)).map(e=>replacements.get(doc.id+':'+e.id)||e),...(added.get(doc.id)||[])]})),keys};
+}
+
 export function projectCsp(data:AgentData,imports:CspImport[],asOf=parisToday(),attach=true):{data:AgentData;issues:{event:CspEvent;problem:string}[];base?:AgentSource}{
  imports=resolvePendingAdmissions(data,imports);
+ const career=reconcileCareerImports(imports);
+ imports=career.imports;
+ const projectionKey=(e:CspEvent&{importId:string})=>career.keys.get(e.importId+':'+e.id)||cspKey(e);
  const base=latestAnnual(data,asOf),active=imports.filter(i=>i.status==='validated');if(!base||!active.length||asOf<base.date)return {data,issues:[],base};
  const state=new Map(snapshot(data,base.id).map(r=>[r.agentId,r as AgentRecord]));const stages=new Map<string,Map<string,AgentRecord>>();const salaryHistory=new Map<string,AgentRecord[]>();const seen=new Set<string>();const issues:{event:CspEvent;problem:string}[]=[];
  // NR gains already included in a confirmed RD reclassement result. A separately
@@ -333,7 +434,7 @@ export function projectCsp(data:AgentData,imports:CspImport[],asOf=parisToday(),
    after!.gf===before!.gf&&after!.nr===before!.nr!+steps*5;
  };
  const byKey=new Map<string,typeof candidates>();
- for(const e of candidates)if(provenRD(e)){const key=cspKey(e),rows=byKey.get(key)||[];rows.push(e);byKey.set(key,rows);}
+ for(const e of candidates)if(provenRD(e)){const key=projectionKey(e),rows=byKey.get(key)||[];rows.push(e);byKey.set(key,rows);}
  const preferredRD=new Map<string,typeof candidates[number]>();
  for(const [key,rows] of byKey)if(rows.length===1)preferredRD.set(key,rows[0]);
  // Give a proven RD reclassement priority over a separate approved +2 NR
@@ -357,7 +458,7 @@ export function projectCsp(data:AgentData,imports:CspImport[],asOf=parisToday(),
  const bridgedDates=new Set(candidates.filter(e=>!!e.projectionFrom).map(e=>JSON.stringify([e.agentId,projectionDate(e)])));
  const bridgeRank=(e:typeof candidates[number])=>
   e.provisionalArrival?0:e.kind==='mutation'&&!e.gfDelta&&!cspNRSteps(e)?1:e.projectionFrom?2:e.kind==='mesure'?3:4;
- const events=candidates.filter(e=>!preferredRD.has(cspKey(e))||preferredRD.get(cspKey(e))===e)
+ const events=candidates.filter(e=>!preferredRD.has(projectionKey(e))||preferredRD.get(projectionKey(e))===e)
   // Different agents never depend on each other's salary chain. Grouping
   // equal-date events by identity before applying per-agent rules makes this
   // comparator transitive even in large imports with interleaved agents.
@@ -366,13 +467,14 @@ export function projectCsp(data:AgentData,imports:CspImport[],asOf=parisToday(),
    (bridgedDates.has(JSON.stringify([a.agentId,projectionDate(a)]))?
     bridgeRank(a)-bridgeRank(b):0)||
    (overlaps(a,b)?-1:overlaps(b,a)?1:0)||
+   (career.keys.has(a.importId+':'+a.id)&&career.keys.has(b.importId+':'+b.id)&&cspKey(a)===cspKey(b)?a.nrBefore!-b.nrBefore!:0)||
    cspSameDayOrder(a,b)||a.order-b.order||a.index-b.index);
  // Index decisions for identical documentary movements once. Searching all
  // CSP events on every replay becomes expensive as the import history grows.
  const eventsByKey=new Map<string,typeof events>();
- for(const event of events){const key=cspKey(event),group=eventsByKey.get(key);if(group)group.push(event);else eventsByKey.set(key,[event]);}
+ for(const event of events){const key=projectionKey(event),group=eventsByKey.get(key);if(group)group.push(event);else eventsByKey.set(key,[event]);}
  const rdIds=new Set(active.filter(doc=>doc.documentType==='rd').map(doc=>doc.id));
- for(const e of events){if((e.projectionFrom||e.effective)<=base.date||(e.projectionFrom||e.effective)>asOf)continue;const key=cspKey(e);if(seen.has(key))continue;seen.add(key);const present=state.has(e.agentId!);if(e.reclassementReference&&!reclassementReferenceSupported(e,imports)){issues.push({event:e,problem:'Référence ODJ/RD du reclassement désactivée ou modifiée : vérifier la décision.'});continue;}if(e.nominationReference&&!nominationReferenceSupported(e,imports)){issues.push({event:e,problem:'Référence ODJ/RD de la nomination désactivée ou modifiée : vérifier la décision.'});continue;}if(e.salaryReference&&!salaryReferenceSupported(e,imports)){issues.push({event:e,problem:'Référence ODJ/RD de la mesure salariale désactivée ou modifiée : vérifier la décision.'});continue;}const reference=retrospectiveReference(state.get(e.agentId!),e,retrospective,base.date);const current=reference.before;const historical=e.kind==='posthume'?cspHistoricalRecord(data,e.agentId!,e.effective):undefined;const posthume=posthumousReference(current,e,historical);const before=salaryReferenceRow(posthume.before,e);const adjusted=e.approved===true||e.kind==='reclassement'?cspRetroAdjusted(before,e,retroEvidence.get(e.agentId!)||[],retroShifts):{event:e};
+ for(const e of events){if((e.projectionFrom||e.effective)<=base.date||(e.projectionFrom||e.effective)>asOf)continue;const key=projectionKey(e);if(seen.has(key))continue;seen.add(key);const present=state.has(e.agentId!);if(e.reclassementReference&&!reclassementReferenceSupported(e,imports)){issues.push({event:e,problem:'Référence ODJ/RD du reclassement désactivée ou modifiée : vérifier la décision.'});continue;}if(e.nominationReference&&!nominationReferenceSupported(e,imports)){issues.push({event:e,problem:'Référence ODJ/RD de la nomination désactivée ou modifiée : vérifier la décision.'});continue;}if(e.salaryReference&&!salaryReferenceSupported(e,imports)){issues.push({event:e,problem:'Référence ODJ/RD de la mesure salariale désactivée ou modifiée : vérifier la décision.'});continue;}const reference=retrospectiveReference(state.get(e.agentId!),e,retrospective,base.date);const current=reference.before;const historical=e.kind==='posthume'?cspHistoricalRecord(data,e.agentId!,e.effective):undefined;const posthume=posthumousReference(current,e,historical);const before=salaryReferenceRow(posthume.before,e);const adjusted=e.approved===true||e.kind==='reclassement'?cspRetroAdjusted(before,e,retroEvidence.get(e.agentId!)||[],retroShifts):{event:e};
   let result=applyEvent(before,adjusted.event,salaryHistory.get(e.agentId!));let appliedEvent=adjusted.event;
  // A validated RD can supply the confirmed salary chain for a conflicting ODJ
  // of the SAME decision. Use it only if the original replay fails and the
