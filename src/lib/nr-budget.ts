@@ -7,8 +7,11 @@ export const NR_WEIGHTINGS=[0,5,10,15] as const;
 export type NRWeighting=typeof NR_WEIGHTINGS[number];
 export const validNRWeighting=(value:unknown):value is NRWeighting=>typeof value==='number'&&NR_WEIGHTINGS.some(w=>w===value);
 export type NRHeadcountRow={agency:string;effectif:number};
+export type NRHeadcountBasis='individual'|'rup'|'rolling';
+export type NRReferenceDocument={id:string;date:string;label:string;basis:'individual'|'rup';priority?:number};
 export type NRHeadcounts={
  asOf:string;sourceDate:string;sourceLabel:string;agencies:NRHeadcountRow[];
+ basis?:NRHeadcountBasis;referenceDate?:string;
  pending:number;executives:number;
 };
 export type NRTrackingRow={agency:string;allocated:number|null;distributed:number|null};
@@ -27,7 +30,7 @@ const uniqueAgencies=(rows:{agency:string}[])=>new Set(rows.map(r=>r.agency)).si
 export function validateNRHeadcounts(value:unknown):value is NRHeadcounts{
  const h=value as NRHeadcounts;
  return !!h&&typeof h==='object'&&validDate(h.asOf)&&validDate(h.sourceDate)&&h.sourceDate<=h.asOf&&typeof h.sourceLabel==='string'&&h.sourceLabel.length>0&&h.sourceLabel.length<=500&&
-  validNRCount(h.pending)&&validNRCount(h.executives)&&Array.isArray(h.agencies)&&h.agencies.length<=500&&h.agencies.every(r=>!!r&&validAgency(r.agency)&&validNRCount(r.effectif))&&uniqueAgencies(h.agencies);
+  (h.basis===undefined&&h.referenceDate===undefined||['individual','rup','rolling'].includes(h.basis||'')&&validDate(h.referenceDate))&&validNRCount(h.pending)&&validNRCount(h.executives)&&Array.isArray(h.agencies)&&h.agencies.length<=500&&h.agencies.every(r=>!!r&&validAgency(r.agency)&&validNRCount(r.effectif))&&uniqueAgencies(h.agencies);
 }
 export function validateNRBudget(value:unknown):value is NRBudget{
  const b=value as NRBudget;
@@ -37,22 +40,31 @@ export function validateNRBudget(value:unknown):value is NRBudget{
 /** Keep only the aggregate fields expected by the feature. */
 export function cleanNRBudget(b:NRBudget):NRBudget{
  return {year:b.year,rate:b.rate,weighting:b.weighting??0,unitAllocated:b.unitAllocated,unitDistributed:b.unitDistributed??null,
-  headcounts:b.headcounts?{asOf:b.headcounts.asOf,sourceDate:b.headcounts.sourceDate,sourceLabel:b.headcounts.sourceLabel,pending:b.headcounts.pending,executives:b.headcounts.executives,agencies:b.headcounts.agencies.map(({agency,effectif})=>({agency,effectif}))}:null,
+  headcounts:b.headcounts?{asOf:b.headcounts.asOf,sourceDate:b.headcounts.sourceDate,sourceLabel:b.headcounts.sourceLabel,...(b.headcounts.basis?{basis:b.headcounts.basis,referenceDate:b.headcounts.referenceDate}:{}),pending:b.headcounts.pending,executives:b.headcounts.executives,agencies:b.headcounts.agencies.map(({agency,effectif})=>({agency,effectif}))}:null,
   tracking:b.tracking.map(({agency,allocated,distributed})=>({agency,allocated,distributed}))};
 }
 /** A rate such as 1.8 means 1.8 percentage points, not 0.018. */
 export function theoreticalNR(rate:number|null,effectif:number,weighting:NRWeighting=0):number|null{
  return validNRRate(rate)&&validNRWeighting(weighting)?((rate-0.15)/2.3)*effectif*(1-weighting/100):null;
 }
-/** Target December 31 of year N, but use the closest complete individual
- * photograph of that year available on or before that date. */
-export function nrBudgetReferenceDate(year:number):string{
- return year+'-12-31';
+/** Year N's target and inclusive calendar-month window around December 31.
+ * A next-January file can be closer for a closed year; never use future data. */
+export function nrBudgetReferenceDate(year:number):string{return year+'-12-31';}
+export function nrBudgetReferenceWindow(year:number){return {from:year+'-11-30',to:(year+1)+'-01-31'};}
+export function rankNRReferenceDocuments<T extends NRReferenceDocument>(documents:T[],year:number,today:string):T[]{
+ const target=nrBudgetReferenceDate(year),{from,to}=nrBudgetReferenceWindow(year);
+ const dist=(date:string)=>Math.abs(Date.parse(date)-Date.parse(target));
+ return documents.filter(d=>validDate(d.date)&&d.date>=from&&d.date<=to&&d.date<=today)
+  .sort((a,b)=>dist(a.date)-dist(b.date)||Number(b.basis==='individual')-Number(a.basis==='individual')||
+   a.date.localeCompare(b.date)||(b.priority??0)-(a.priority??0)||a.id.localeCompare(b.id));
 }
-/** Actual observed date, never a rolling projection or a different year.
- * Older saved individual photographs of the same year remain compatible. */
+/** Preserve old snapshots in storage but require an explicit source under the
+ * new rule before showing the theoretical calculation. */
 export function isNRYearEndHeadcounts(value:unknown,year:number):value is NRHeadcounts{
- return validateNRHeadcounts(value)&&value.asOf===value.sourceDate&&value.sourceDate.startsWith(year+'-')&&value.sourceDate<=nrBudgetReferenceDate(year)&&value.agencies.length>0;
+ if(!validateNRHeadcounts(value)||!value.basis||value.referenceDate!==nrBudgetReferenceDate(year)||!value.agencies.length)return false;
+ if(value.basis==='rolling')return value.asOf<=value.referenceDate;
+ const {from,to}=nrBudgetReferenceWindow(year);
+ return value.asOf===value.sourceDate&&value.sourceDate>=from&&value.sourceDate<=to;
 }
 export function nrAgencyKey(value:string):string{
  return value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().replace(/\s+/g,' ').toUpperCase();

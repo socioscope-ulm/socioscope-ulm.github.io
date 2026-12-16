@@ -18,8 +18,10 @@ import {cspKinds,cspKey,cspNonRetained,cspResolvedEvent,validateCspEvent,dedupli
 import {manualNRImport,validateManualNR,manualNRReasons} from '../../../lib/csp-manual-nr';
 import {calculateNRReport} from '../../../lib/csp-nr-report';
 import {applyNRScopes,type NRScopeOverride} from '../../../lib/nr-allocation';
-import {snapshot} from '../../../lib/agents';
-import {aggregateNRHeadcounts,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,isNRYearEndHeadcounts,summarizeNRDistribution,usesAutomaticNRDistribution,validNRYear,validateNRBudget} from '../../../lib/nr-budget';
+import {snapshot,formattedSnapshot,normalizeNNI} from '../../../lib/agents';
+import {rupSeedText} from '../../../../server/seeds';
+import type {RupData,RupRow} from '../../../lib/rup';
+import {aggregateNRHeadcounts,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,nrBudgetReferenceWindow,rankNRReferenceDocuments,type NRReferenceDocument,isNRYearEndHeadcounts,summarizeNRDistribution,usesAutomaticNRDistribution,validNRYear,validateNRBudget} from '../../../lib/nr-budget';
 import type {CspEvent} from '../../../lib/csp';
 function fail(message:string,status=400):never{throw Object.assign(Error(message),{status});}
 const parse=(row:any)=>{let detail:any={};try{detail=JSON.parse(row.detail||'{}');}catch{}return {...row,detail,rawDetail:detail,rawDetailText:row.detail};};
@@ -64,17 +66,54 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
   const today=parisToday();
   const year=p.has('year')?Number(p.get('year')):Number(today.slice(0,4));
   if(!validNRYear(year))fail('Année de calcul NR invalide.');
-  const referenceDate=nrBudgetReferenceDate(year);
-  if(year>Number(today.slice(0,4)))fail('Aucun fichier individuel de '+year+' n’est encore disponible. Le suivi des enveloppes reste possible.',409);
+  const referenceDate=nrBudgetReferenceDate(year),{from,to}=nrBudgetReferenceWindow(year);
   const cutoff=today<referenceDate?today:referenceDate;
-  // Only actual individual files from year N, never an extrapolated CSP
-  // situation or a file from another year. Prefer the latest complete file.
-  const {data,decisions}=await agentData(true,undefined,cutoff,false);
-  const base=latestAnnual({...data,sources:data.sources.filter(s=>s.date.startsWith(year+'-')&&s.primary)},cutoff);
-  if(!base||!base.primary)fail('Aucun fichier individuel complet et validé pour '+year+'. Importer un fichier individuel de cette année pour calculer les NR théoriques. Le suivi des enveloppes reste possible.',404);
-  const rows=snapshot(data,base.id);
-  if(!rows.length)fail('Le fichier individuel de référence ne contient aucun agent.',409);
-  const headcounts={asOf:base.date,sourceDate:base.date,sourceLabel:base.label,...aggregateNRHeadcounts(rows,decisions,base.date)};
+  // Read actual individual files without the potentially expensive CSP projection.
+  const {data,decisions,cspImports}=await agentData(true,undefined,cutoff,false);
+  const {db,bucket}=resources();
+  const archived=JSON.parse(rupSeedText) as RupData;
+  const excluded=new Set((await db.prepare('SELECT source_id FROM rup_source_exclusions').all<{source_id:string}>()).results.map(r=>r.source_id));
+  const imported=(await db.prepare("SELECT id,name,date,status,count,detail FROM agent_imports WHERE date >= ? AND date <= ? AND status='validated'").bind(from,to).all<any>()).results;
+  type Candidate=NRReferenceDocument&{archived?:boolean};
+  const candidates:Candidate[]=[
+   ...data.sources.filter(s=>s.primary&&!s.kind?.startsWith('csp')&&(!s.status||s.status==='validated')).map(s=>({id:s.id,date:s.date,label:s.label,basis:'individual' as const,priority:Number(formattedSnapshot(s))})),
+   ...archived.sources.filter(s=>!excluded.has(s.id)&&!['review','disabled'].some(k=>s.status?.startsWith(k))).map(s=>({id:s.id,date:s.date,label:s.name,basis:'rup' as const,priority:s.count,archived:true})),
+   ...imported.flatMap(s=>{try{return s.status==='validated'&&!excluded.has(s.id)&&JSON.parse(s.detail||'{}').kind==='rup'?[{id:s.id,date:s.date,label:s.name,basis:'rup' as const,priority:s.count}]:[];}catch{return [];}})
+  ];
+  for(const candidate of rankNRReferenceDocuments(candidates,year,today)){
+   let rows:{agentId:string;nni?:string;agency?:string}[];
+   if(candidate.basis==='individual')rows=snapshot(data,candidate.id);
+   else{
+    // Only read the shortlisted RUP's records, never every imported RUP.
+    const object=candidate.archived?null:await bucket.get('agents/'+candidate.id+'/records.json');
+    const records=candidate.archived?archived.records.filter(r=>r.source===candidate.id):object?await object.json<RupRow[]>():[];
+    rows=records.map((r,index)=>{
+     const raw=String(r.nni||'').trim().toUpperCase(),nni=normalizeNNI(raw)||raw||undefined;
+     return {agentId:nni||'rup-pending:'+index,nni,agency:String(r.agence||'').trim()};
+    });
+   }
+   if(!rows.length)continue;
+   const aggregate=aggregateNRHeadcounts(rows,decisions,candidate.date);
+   if(!aggregate.agencies.length)continue;
+   const headcounts={asOf:candidate.date,sourceDate:candidate.date,sourceLabel:candidate.label,basis:candidate.basis,referenceDate,...aggregate};
+   return Response.json({headcounts},{headers:{'Cache-Control':'no-store'}});
+  }
+  // With no usable document within a calendar month, use the existing rolling
+  // population: as of December 31 for closed years, today otherwise.
+  // Reuse the already loaded population and CSP documents: no second load of
+  // the full individual/RUP career history just to count agents.
+  const pending=cspImports.flatMap(i=>i.events.filter(isPendingAdmission));
+  const projectionData=pending.length?await cspIdentityData(data,pending):data;
+  const rolling=projectCsp(projectionData,cspImports,cutoff);
+  const base=rolling.base||latestAnnual(rolling.data,cutoff);
+  if(!base)fail('Aucun document proche du 31/12/'+year+' et aucune situation disponible pour calculer l’effectif glissant.',404);
+  const source=rolling.data.sources.find(s=>s.id===CSP_SOURCE&&s.date===cutoff)||base;
+  const rows=snapshot(rolling.data,source.id);
+  if(!rows.length)fail('L’effectif glissant ne contient aucun agent.',409);
+  const actualDate=source.id===CSP_SOURCE?cutoff:base.date;
+  const aggregate=aggregateNRHeadcounts(rows,decisions,actualDate);
+  if(!aggregate.agencies.length)fail('Aucun agent identifié dans l’effectif glissant.',409);
+  const headcounts={asOf:actualDate,sourceDate:base.date,sourceLabel:source.label,basis:'rolling',referenceDate,...aggregate};
   return Response.json({headcounts},{headers:{'Cache-Control':'no-store'}});
  }
  if(p.get('nrReport')==='1'||p.get('nrBudget')==='distributed'){
@@ -152,7 +191,7 @@ export async function PATCH(request:Request){try{
   if(budget.headcounts&&!isNRYearEndHeadcounts(budget.headcounts,budget.year)){
    const existing=await resources().bucket.get('nr-budgets/'+budget.year+'.json');
    const previous=existing?await existing.json<unknown>():null;
-   if(!validateNRBudget(previous)||previous.year!==budget.year||JSON.stringify(cleanNRBudget(previous).headcounts)!==JSON.stringify(budget.headcounts))fail('Les effectifs de référence doivent provenir d’un fichier individuel de '+budget.year+', sans projection glissante.');
+   if(!validateNRBudget(previous)||previous.year!==budget.year||JSON.stringify(cleanNRBudget(previous).headcounts)!==JSON.stringify(budget.headcounts))fail('Recalculer les effectifs de référence de '+budget.year+' : la provenance et la date doivent respecter la nouvelle règle.');
   }
   await resources().bucket.put('nr-budgets/'+budget.year+'.json',JSON.stringify(budget),{httpMetadata:{contentType:'application/json'}});
   return Response.json({ok:true,budget},{headers:{'Cache-Control':'no-store'}});
