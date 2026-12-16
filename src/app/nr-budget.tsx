@@ -70,13 +70,13 @@ export default function NRBudgetPanel({revision=0,reportRevision=0}:{revision?:n
  };
  const calculate=async()=>{
   if(!budget||working)return;
-  if(budget.headcounts&&!window.confirm('Remplacer la photographie enregistrée par celle du 31/12/'+year+' ? Les enveloppes et NR distribués saisis seront conservés.'))return;
+  if(budget.headcounts&&!window.confirm('Remplacer la photographie enregistrée par le fichier individuel disponible le plus proche du 31/12/'+year+' ? Les enveloppes et NR distribués saisis seront conservés.'))return;
   setWorking('calculate');setError('');setNotice('');
   try{
    const body=await request('/api/csp?nrBudget=headcounts&year='+year);
-   if(!isNRYearEndHeadcounts(body?.headcounts,year))throw Error('La photographie de clôture au 31/12/'+year+' n’a pas été reçue. Le suivi des enveloppes reste possible.');
+   if(!isNRYearEndHeadcounts(body?.headcounts,year))throw Error('Aucune photographie issue d’un fichier individuel de '+year+' n’a été reçue. Le suivi des enveloppes reste possible.');
    update({headcounts:body.headcounts});
-   setNotice('Effectifs au 31/12/'+year+' calculés. Enregistrer pour conserver cette photographie de clôture.');
+   setNotice('Effectifs calculés à partir du fichier individuel du '+date(body.headcounts.sourceDate)+'. Enregistrer pour conserver cette référence annuelle.');
   }catch(e){setError((e as Error).message);}finally{setWorking(null);}
  };
  const save=async()=>{
@@ -134,7 +134,7 @@ export default function NRBudgetPanel({revision=0,reportRevision=0}:{revision?:n
     <label>Année (calcul et suivi)<select disabled={busy} value={year} onChange={e=>selectYear(Number(e.target.value))}>{years.map(y=><option key={y} value={y}>{y}</option>)}</select></label>
     {budget&&<><label>Taux annuel (%)<input type="number" min={0.15} max={100} step="any" placeholder="Ex. 1,8" value={budget.rate??''} disabled={busy} onChange={e=>update({rate:numeric(e.target.value)})}/></label>
     <label>Pondération (minoration)<select value={budget.weighting??0} disabled={busy} onChange={e=>update({weighting:Number(e.target.value) as NRWeighting})}>{NR_WEIGHTINGS.map(w=><option key={w} value={w}>{w} %</option>)}</select></label>
-    <button className="btn" type="button" disabled={busy} onClick={()=>void calculate()}><RefreshCw size={15}/>{working==='calculate'?'Calcul des effectifs…':headcounts?'Actualiser les effectifs au 31/12':'Calculer les effectifs au 31/12/'+year}</button>
+    <button className="btn" type="button" disabled={busy} onClick={()=>void calculate()}><RefreshCw size={15}/>{working==='calculate'?'Calcul des effectifs…':headcounts?'Actualiser les effectifs de référence':'Calculer les effectifs de référence '+year}</button>
     <button className="btn primary" type="button" disabled={busy||invalid||!dirty} onClick={()=>void save()}><Save size={15}/>{working==='save'?'Enregistrement…':'Enregistrer le suivi'}</button></>}
    </div>
    {loading&&<p role="status">Chargement du suivi {year}…</p>}
@@ -144,11 +144,12 @@ export default function NRBudgetPanel({revision=0,reportRevision=0}:{revision?:n
    {budget&&<>
     {invalid&&<p role="alert" className="notice">Vérifier les saisies : taux compris entre 0,15 et 100 %, et nombres de NR entiers positifs ou nuls.</p>}
     <h3>1. Calcul théorique des NR par agence</h3>
-    <p className="filter-note">Formule : ((taux annuel − 0,15) / 2,3) × effectif au 31/12/{year} × (1 − pondération / 100). La pondération minore le résultat, pas le taux annuel. Saisir le taux en points de pourcentage (par exemple 1,8 pour 1,8 %).</p>
-    {!headcounts?<>{storedHeadcounts&&<p className="notice">La photographie auparavant enregistrée ({date(storedHeadcounts.asOf)} · source du {date(storedHeadcounts.sourceDate)}) ne correspond pas à la clôture du 31/12/{year}. Elle n’est plus utilisée pour le calcul théorique ; les enveloppes restent conservées.</p>}<p>Le calcul utilise exclusivement une photographie complète validée au 31/12/{year}. Si elle n’est pas encore disponible, les NR théoriques ne sont pas calculés. Enregistrer la photographie de clôture pour la conserver.</p></>:<>
-     <p className="filter-note">Effectifs de clôture au {date(headcounts.asOf)} · {headcounts.sourceLabel}.{headcounts.pending>0?' '+fmt(headcounts.pending)+' situation(s) sans NNI exclue(s).':''}{headcounts.executives>0?' '+fmt(headcounts.executives)+' cadre(s) dirigeant(s) exclu(s).':''}</p>
+    <p className="filter-note">Formule : ((taux annuel − 0,15) / 2,3) × effectif du fichier individuel le plus proche du 31/12/{year} × (1 − pondération / 100). La pondération minore le résultat, pas le taux annuel. Saisir le taux en points de pourcentage (par exemple 1,8 pour 1,8 %).</p>
+    {!headcounts?<>{storedHeadcounts&&<p className="notice">La photographie auparavant enregistrée ({date(storedHeadcounts.asOf)} · source du {date(storedHeadcounts.sourceDate)}) est glissante ou ne date pas de {year}. Elle n’est plus utilisée pour le calcul théorique ; les enveloppes restent conservées.</p>}<p>Le calcul retient le dernier fichier individuel complet et validé disponible de {year}, le plus proche du 31 décembre. Enregistrer cette référence pour la conserver. Si un fichier plus récent de la même année est importé, utiliser « Actualiser les effectifs de référence ».</p></>:<>
+     <p className="filter-note">Date de référence visée : 31/12/{year} · Fichier individuel utilisé : {date(headcounts.sourceDate)} · {headcounts.sourceLabel}.{headcounts.pending>0?' '+fmt(headcounts.pending)+' situation(s) sans NNI exclue(s).':''}{headcounts.executives>0?' '+fmt(headcounts.executives)+' cadre(s) dirigeant(s) exclu(s).':''}</p>
+     {headcounts.sourceDate!==year+'-12-31'&&<p className="filter-note">L’effectif de ce fichier est utilisé sans extrapolation au 31 décembre. Actualiser si un fichier individuel plus proche de la fin de l’année est disponible.</p>}
      {headcounts.agencies.some(a=>a.agency==='Agence non renseignée')&&<p className="notice">Les agents sans agence fiable sont inclus dans le total ULM et présentés sur une ligne distincte.</p>}
-     <div className="table-scroll"><table><thead><tr><th>Agence</th><th>Effectif au 31/12/{year}</th><th>NR théoriques avant pondération</th><th>NR après minoration ({budget.weighting??0} %)</th></tr></thead><tbody>
+     <div className="table-scroll"><table><thead><tr><th>Agence</th><th>Effectif du {date(headcounts.sourceDate)}</th><th>NR théoriques avant pondération</th><th>NR après minoration ({budget.weighting??0} %)</th></tr></thead><tbody>
       {headcounts.agencies.map(r=><tr key={r.agency}><td>{r.agency}</td><td>{fmt(r.effectif)}</td><td>{fmtTheory(theoreticalNR(budget.rate,r.effectif))}</td><td><strong>{fmtTheory(theoreticalNR(budget.rate,r.effectif,budget.weighting??0))}</strong></td></tr>)}
       <tr><th>Ensemble ULM</th><th>{fmt(totalHeadcount)}</th><th>{fmtTheory(theoreticalNR(budget.rate,totalHeadcount))}</th><th>{fmtTheory(theoreticalNR(budget.rate,totalHeadcount,budget.weighting??0))}</th></tr>
      </tbody></table></div>

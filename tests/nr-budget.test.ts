@@ -102,11 +102,11 @@ test('from 2026 distribution follows the annual accounting report, not budget en
  assert.equal(validateNRDistribution({...distribution,totalUlm:6}),false);
 });
 
-test('a saved rolling or older photo is kept for tracking but is not eligible for the theoretical calculation',()=>{
+test('a saved observed individual photo of the selected year qualifies; rolling or different-year photos do not',()=>{
  const photo={asOf:'2025-12-31',sourceDate:'2025-12-31',sourceLabel:'Photographie fictive',agencies:[{agency:'Agence A',effectif:50}],pending:0,executives:0};
  assert.equal(isNRYearEndHeadcounts(photo,2025),true);
  assert.equal(isNRYearEndHeadcounts(photo,2026),false);
- assert.equal(isNRYearEndHeadcounts({...photo,asOf:'2025-12-16',sourceDate:'2025-12-16'},2025),false);
+ assert.equal(isNRYearEndHeadcounts({...photo,asOf:'2025-12-16',sourceDate:'2025-12-16'},2025),true);
  assert.equal(isNRYearEndHeadcounts({...photo,sourceDate:'2025-11-30'},2025),false);
  assert.equal(isNRYearEndHeadcounts({...photo,agencies:[]},2025),false);
  assert.equal(isNRYearEndHeadcounts(null,2025),false);

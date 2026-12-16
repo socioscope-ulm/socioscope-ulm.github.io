@@ -44,16 +44,15 @@ export function cleanNRBudget(b:NRBudget):NRBudget{
 export function theoreticalNR(rate:number|null,effectif:number,weighting:NRWeighting=0):number|null{
  return validNRRate(rate)&&validNRWeighting(weighting)?((rate-0.15)/2.3)*effectif*(1-weighting/100):null;
 }
-/** The theoretical envelope for year N always uses the population observed
- * on December 31 of year N, never a rolling or projected population. */
+/** Target December 31 of year N, but use the closest complete individual
+ * photograph of that year available on or before that date. */
 export function nrBudgetReferenceDate(year:number):string{
  return year+'-12-31';
 }
-/** Legacy budgets may retain earlier snapshots for the tracking agency list.
- * They are not valid input for the new year-end theoretical calculation. */
+/** Actual observed date, never a rolling projection or a different year.
+ * Older saved individual photographs of the same year remain compatible. */
 export function isNRYearEndHeadcounts(value:unknown,year:number):value is NRHeadcounts{
- const reference=nrBudgetReferenceDate(year);
- return validateNRHeadcounts(value)&&value.asOf===reference&&value.sourceDate===reference&&value.agencies.length>0;
+ return validateNRHeadcounts(value)&&value.asOf===value.sourceDate&&value.sourceDate.startsWith(year+'-')&&value.sourceDate<=nrBudgetReferenceDate(year)&&value.agencies.length>0;
 }
 export function nrAgencyKey(value:string):string{
  return value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().replace(/\s+/g,' ').toUpperCase();
