@@ -3,7 +3,7 @@ import {calculateNRReport,type NRReportEvent} from '../src/lib/csp-nr-report.ts'
 import {applyNRScopes} from '../src/lib/nr-allocation.ts';
 const event=(id:string,agency:string,nr:number):NRReportEvent=>({id,agentId:'FICTIF-'+id,name:'AGENT FICTIF '+id,kind:'avancement',effective:'2026-01-01',selected:true,approved:true,recordedBefore:{gf:8,nr:120,agency},recordedAfter:{gf:8,nr,agency}});
 import assert from 'node:assert/strict';
-import {aggregateNRHeadcounts,budgetTrackingRows,budgetTrackingTotals,summarizeNRDistribution,validateNRDistribution,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,nrBudgetReferenceWindow,rankNRReferenceDocuments,isNRYearEndHeadcounts,nrAgencyKey,remainingNR,theoreticalNR,trackingTotals,validateNRBudget,NR_UNKNOWN_AGENCY} from '../src/lib/nr-budget.ts';
+import {updateNRBudgetYearState,nrBudgetYearDirty,emptyNRBudgetYearState,type NRBudgetYearStates,aggregateNRHeadcounts,budgetTrackingRows,budgetTrackingTotals,summarizeNRDistribution,validateNRDistribution,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,nrBudgetReferenceWindow,rankNRReferenceDocuments,isNRYearEndHeadcounts,nrAgencyKey,remainingNR,theoreticalNR,trackingTotals,validateNRBudget,NR_UNKNOWN_AGENCY} from '../src/lib/nr-budget.ts';
 
 test('annual rate uses percentage points, deducts 0.15 and divides by 2.3',()=>{
  assert.ok(Math.abs(theoreticalNR(1.8,100)!-71.73913043478261)<1e-10);
@@ -131,4 +131,33 @@ test('new snapshots retain provenance; legacy or inconsistent references cannot 
  const newBudget={...emptyNRBudget(2025),headcounts:photo};
  assert.ok(validateNRBudget(newBudget));
  assert.deepEqual(cleanNRBudget(newBudget as any),newBudget);
+});
+
+
+test('independent selected NR years retain separate drafts and share data only for the same year',()=>{
+ const theoryYear=2027,trackingYear=2026;
+ let states:NRBudgetYearStates={};
+ const beforeTheory=emptyNRBudget(theoryYear),beforeTracking=emptyNRBudget(trackingYear);
+ // Responses can arrive in either order; each is attached to its own year.
+ states=updateNRBudgetYearState(states,trackingYear,s=>({...s,budget:beforeTracking,saved:beforeTracking}));
+ states=updateNRBudgetYearState(states,theoryYear,s=>({...s,budget:beforeTheory,saved:beforeTheory}));
+ states=updateNRBudgetYearState(states,theoryYear,s=>({...s,budget:{...s.budget!,rate:1.8,weighting:10}}));
+ states=updateNRBudgetYearState(states,trackingYear,s=>({...s,budget:{...s.budget!,unitAllocated:140,tracking:[{agency:'Agence fictive',allocated:25,distributed:null}]}}));
+ assert.equal(states[theoryYear]!.budget!.unitAllocated,null);
+ assert.equal(states[trackingYear]!.budget!.rate,null);
+ assert.equal(states[theoryYear]!.budget!.weighting,10);
+ assert.equal(nrBudgetYearDirty(states[theoryYear]!),true);
+ assert.equal(nrBudgetYearDirty(states[trackingYear]!),true);
+ // Saving the theory year leaves the tracking draft intact.
+ states=updateNRBudgetYearState(states,theoryYear,s=>({...s,saved:s.budget}));
+ assert.equal(nrBudgetYearDirty(states[theoryYear]!),false);
+ assert.equal(nrBudgetYearDirty(states[trackingYear]!),true);
+ assert.equal(states[trackingYear]!.budget!.tracking[0].allocated,25);
+ // Selecting the tracking year in the calculation reuses the same draft.
+ states=updateNRBudgetYearState(states,trackingYear,s=>({...s,budget:{...s.budget!,rate:2}}));
+ assert.equal(states[trackingYear]!.budget!.unitAllocated,140);
+ assert.equal(states[trackingYear]!.budget!.rate,2);
+ assert.equal(states[theoryYear]!.budget!.rate,1.8);
+ assert.throws(()=>updateNRBudgetYearState(states,trackingYear,s=>({...s,budget:beforeTheory})),/Année du suivi NR incohérente/);
+ assert.equal(nrBudgetYearDirty(emptyNRBudgetYearState()),false);
 });
