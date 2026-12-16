@@ -95,6 +95,32 @@ function completeNominationAgencies(events:CspEvent[],date:string,documents:CspI
  });
 }
 
+// A relative entry in the final RD is not a second award after its ODJ.
+// Existing concordant counterparts are acknowledged above. If the two
+// documents disagree, do not apply the proposed increment to the already
+// advanced salary: require a verified revision of the original decision
+// using the RD (or explicit proof that they are independent awards).
+function checkEarlierSalaryAward(e:CspPreview,date:string,documents:CspImport[],current?:{id:string;documentType:'rd'|'cr'}):string|undefined {
+ if(!current||!e.selected||e.approved||e.candidacy||cspNonRetained(e)||!e.agentId||
+  !['avancement','mesure','posthume'].includes(e.kind)||!validDate(e.effective))return;
+ const counterparts=documents.filter(d=>d.id!==current.id&&d.date===date&&d.status==='validated'&&
+  (d.documentType==='cr'?'cr':'rd')!==current.documentType&&!d.id.startsWith('manual-nr-'))
+  .flatMap(d=>d.events.filter(a=>a.selected&&a.approved===true&&!a.candidacy&&!cspNonRetained(a)&&
+   !a.acknowledgedByDocument&&!a.acknowledgedByRD&&a.agentId===e.agentId&&
+   a.kind===e.kind&&a.effective===e.effective).map(a=>({d,a})));
+ if(!counterparts.length)return;
+ // Explicitly document independent, disjoint intervals AND references.
+ // A calculated recordedBefore after the ODJ is never such evidence.
+ const distinct=counterparts.every(({a})=>!!e.reference&&!!a.reference&&e.reference!==a.reference&&
+  [e.nrBefore,e.nrAfter,a.nrBefore,a.nrAfter].every(Number.isInteger)&&
+  e.nrAfter!>e.nrBefore!&&a.nrAfter!>a.nrBefore!&&
+  (e.nrBefore!>=a.nrAfter!||a.nrBefore!>=e.nrAfter!));
+ if(distinct)return;
+ const proof=counterparts[0];
+ return 'Rapprochement ODJ/RD : '+(counterparts.length>1?'plusieurs décisions déjà validées correspondent':'un avancement est déjà validé')+
+  ' dans « '+proof.d.name+' », page '+proof.a.page+'. Le RD fait foi : vérifier les deux bordereaux et corriger la décision initiale avant tout nouveau NR. Aucun cumul automatique.';
+}
+
 export function prepareCspDocuments(data:AgentData,events:CspEvent[],prior:CspImport[],date:string,documents:CspImport[]=[],current?:{id:string;name:string;documentType:'rd'|'cr';status?:string}):CspPreview[]{
  events=completeNominationAgencies(events,date,documents,current);
  events=completeRdAdmissions(data,events,date,documents,current);
@@ -159,6 +185,8 @@ export function prepareCspDocuments(data:AgentData,events:CspEvent[],prior:CspIm
  const scopedData=new Map<string,AgentData>();
  const forAgent=(id:string)=>{let scoped=scopedData.get(id);if(!scoped){scoped={...data,records:records.get(id)||[],cspIdentities:data.cspIdentities?.filter(i=>i.nni===id)};scopedData.set(id,scoped);}return scoped;};
  return preview.map(p=>{
+  const awardConflict=checkEarlierSalaryAward(p,date,evidence,current);
+  if(awardConflict)return {...p,state:'blocked',problem:awardConflict};
   if(arrivals.problems.has(p.id)&&!p.approved)return {...p,state:'blocked',problem:arrivals.problems.get(p.id)!};
   if(!p.candidacy||!p.selected)return p;
   if(cspNonRetained(p))return p;
