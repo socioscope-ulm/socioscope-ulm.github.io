@@ -21,14 +21,20 @@ const labels:Record<string,string>={avancement:'Avancement au choix',reclassemen
 const hasNR=(x:unknown):x is number=>typeof x==='number'&&Number.isInteger(x)&&x>=0&&x<=1000&&x%5===0;
 const hasGF=(x:unknown):x is number=>typeof x==='number'&&Number.isInteger(x)&&x>=0&&x<=30;
 const normalized=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
-/** Le pot dépend du motif imprimé, non du statut syndical de l'agent. */
-export function isParcoursMandatesText(value:unknown):boolean{
+/** Le pot dépend d'un accord explicitement identifié, non du statut syndical de l'agent. */
+export function isNRAgreementText(value:unknown):boolean{
  if(typeof value!=='string')return false;
  const n=normalized(value).replace(/[^A-Z0-9 ]+/g,' ').replace(/\s+/g,' ');
- return /\b(?:ACCORDS? )?PARCOURS (?:DES? |DU )?MANDATEE?S?\b/.test(n)&&
+ const parcours=/\b(?:ACCORDS? )?PARCOURS (?:DES? |DU )?MANDATEE?S?\b/.test(n)&&
   !/\b(?:HORS|SAUF|EXCLU[ST]?|NON|SANS) (?:L |DE L |DE |DU )?(?:ACCORDS? )?PARCOURS (?:DES? |DU )?MANDATEE?S?\b/.test(n);
+ const benevoles=/\b(?:ACCORDS? )?MOYENS? BENEVOLES?\b/.test(n)&&
+  !/\b(?:HORS|SAUF|EXCLU[ST]?|NON|SANS) (?:L |DE L |DE |DU |DES )?(?:ACCORDS? )?MOYENS? BENEVOLES?\b/.test(n);
+ return parcours||benevoles;
 }
-export const nrPotLabel=(row:Pick<NRReportRow,'pot'>)=>row.pot==='parcours_mandates'?'Accord Parcours mandatés':'Hors accord Parcours mandatés';
+// Keep the historical API key so old and new clients remain compatible.
+// It now denotes the shared pot for both agreements.
+export const NR_AGREEMENTS_LABEL='Accords Parcours mandatés et Moyens bénévoles';
+export const nrPotLabel=(row:Pick<NRReportRow,'pot'>)=>row.pot==='parcours_mandates'?NR_AGREEMENTS_LABEL:'Hors '+NR_AGREEMENTS_LABEL.toLocaleLowerCase('fr-FR');
 const agencyOf=(e:NRReportEvent)=>String(e.recordedBefore?.agency||e.recordedAfter?.agency||e.agency||'').trim()||'Agence non renseignée';
 
 /** Repère les NR déjà attribués qui ne peuvent pas être ventilés par agence. */
@@ -313,7 +319,7 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
  }
  const evidence=(s:typeof sourceRecords[number])=>{
   const e=s.event;
-  const annotation=[e.movementReason,e.observations,e.bordereauTitle,...(s.doc.manual?[e.note]:[])].find(isParcoursMandatesText);
+  const annotation=[e.movementReason,e.observations,e.bordereauTitle,...(s.doc.manual?[e.note]:[])].find(isNRAgreementText);
   return annotation?annotation+' — '+s.doc.name:undefined;
  };
  for(const row of rows){
