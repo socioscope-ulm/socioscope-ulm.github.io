@@ -90,3 +90,25 @@ test('non-retained candidates close without NNI, without creating agents or chan
  assert.equal(validateCspEvent({...nomination,nonRetained:true}),false);
  assert.equal(validateCspEvent({...candidate,nonRetained:'true'}),false);
 });
+
+
+test('a divergent relative RD cannot advance a salary already awarded by the ODJ of the same CSP',()=>{
+ const award:CspEvent={id:'award',name:'EXEMPLE ALICE',agentId:'A12345',kind:'avancement',effective:'2026-01-01',page:3,selected:true,approved:true,gfBefore:9,nrBefore:140,nrAfter:150,nrSteps:2,recordedBefore:{gf:9,nr:140},recordedAfter:{gf:9,nr:150}};
+ const odj={...cr,status:'validated',events:[award]};
+ const relative:CspEvent={id:'relative',name:award.name,agentId:award.agentId,kind:award.kind,effective:award.effective,page:3,selected:true,nrSteps:1};
+ const current={...rd,status:'review',events:[relative]};
+ const check=(e:CspEvent,docs:CspImport[]=[odj,current],previous:CspImport[]=[odj],c=current)=>prepareCspDocuments(data,[e],previous,c.date,docs,c)[0];
+ const divergent=check(relative);
+ assert.equal(divergent.state,'blocked');assert.match(divergent.problem,/Le RD fait foi/);
+ const confirmed=check({...relative,nrSteps:2});
+ assert.equal(confirmed.approved,true);assert.equal(confirmed.acknowledgedByDocument?.id,odj.id);
+ const later={...current,date:'2026-05-01'};
+ assert.equal(check(relative,[odj,later],[odj],later).state,'ready');
+ const disabled={...odj,status:'disabled:validated'};
+ assert.equal(check(relative,[disabled,current],[]).state,'ready');
+ // The reverse import order is also protected.
+ const approvedRD={...current,status:'validated',events:[{...relative,approved:true,recordedBefore:{gf:9,nr:140},recordedAfter:{gf:9,nr:145}}]};
+ const pendingOdj={...odj,status:'review',events:[{...award,approved:undefined,recordedBefore:undefined,recordedAfter:undefined}]};
+ const reverse=prepareCspDocuments(data,pendingOdj.events,[approvedRD],rd.date,[approvedRD,pendingOdj],pendingOdj)[0];
+ assert.equal(reverse.state,'blocked');assert.match(reverse.problem,/Le RD fait foi/);
+});
