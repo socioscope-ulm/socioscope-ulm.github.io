@@ -19,6 +19,21 @@ export type NRBudget={
  year:number;rate:number|null;weighting?:NRWeighting;headcounts:NRHeadcounts|null;
  unitAllocated:number|null;unitDistributed?:number|null;tracking:NRTrackingRow[];
 };
+/** Client drafts keyed by calendar year: both independently selected panels
+ * share a single draft only when they select the same year. */
+export type NRBudgetYearState={
+ budget:NRBudget|null;saved:NRBudget|null;loading:boolean;working:'calculate'|'save'|null;error:string;notice:string;
+};
+export type NRBudgetYearStates=Record<number,NRBudgetYearState|undefined>;
+export const emptyNRBudgetYearState=():NRBudgetYearState=>({budget:null,saved:null,loading:false,working:null,error:'',notice:''});
+export function updateNRBudgetYearState(states:NRBudgetYearStates,year:number,update:(state:NRBudgetYearState)=>NRBudgetYearState):NRBudgetYearStates{
+ const next=update(states[year]||emptyNRBudgetYearState());
+ if(next.budget&&next.budget.year!==year||next.saved&&next.saved.year!==year)throw Error('Année du suivi NR incohérente.');
+ return {...states,[year]:next};
+}
+export function nrBudgetYearDirty(state:NRBudgetYearState):boolean{
+ return !!state.budget&&JSON.stringify(state.budget)!==JSON.stringify(state.saved);
+}
 export const emptyNRBudget=(year:number):NRBudget=>({year,rate:null,weighting:0,headcounts:null,unitAllocated:null,unitDistributed:null,tracking:[]});
 export const validNRYear=(year:unknown):year is number=>typeof year==='number'&&Number.isInteger(year)&&year>=2020&&year<=2100;
 export const validNRRate=(rate:unknown):rate is number=>typeof rate==='number'&&Number.isFinite(rate)&&rate>=0.15&&rate<=100;
