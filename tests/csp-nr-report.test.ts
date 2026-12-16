@@ -251,3 +251,81 @@ test('Repère les libellés usuels d’agence absente sans classer les agences c
  assert.equal(isNRWithoutAgency({agency:'Agence non renseignée',nr:null}),false);
  assert.equal(isNRWithoutAgency({agency:'Agence non renseignée',nr:0}),false);
 });
+
+
+test('RD relatif validé après un ODJ déjà appliqué : même avancement comptabilisé une fois, quel que soit l’ordre des documents',()=>{
+ const odj=event({id:'complete',gfBefore:10,nrBefore:200,nrAfter:205,nrSteps:1});
+ const rd=event({id:'confirmation',nrSteps:1,recordedBefore:{gf:10,nr:205,agency:'AMT EST'},recordedAfter:undefined});
+ const docs=[doc([odj],{id:'odj',name:'ODJ fictif',documentType:'cr'}),doc([rd],{id:'rd',name:'RD fictif',documentType:'rd'})];
+ const original=JSON.stringify(docs);
+ for(const ordered of [docs,[...docs].reverse()]){
+  const r=calculateNRReport(ordered,2026);
+  assert.equal(r.total,1);
+  assert.equal(r.toVerify,0);
+  assert.equal(r.rows.length,1);
+  assert.equal(r.rows[0].id,'odj:complete');
+  assert.equal(r.rows[0].supportingDocument,'RD fictif');
+  assert.deepEqual(r.rows[0].reconciledRowIds,['rd:confirmation']);
+  assert.deepEqual([r.rows[0].beforeNR,r.rows[0].afterNR],[200,205]);
+ }
+ assert.equal(JSON.stringify(docs),original);
+});
+
+test('RD incomplet : préserver les vrais cumuls, dates, identités et décisions ambiguës',()=>{
+ const e=event({id:'complete',gfBefore:10,nrBefore:200,nrAfter:205,nrSteps:1});
+ const v=event({id:'confirmation',nrSteps:1,recordedBefore:{gf:10,nr:205,agency:'AMT EST'},recordedAfter:undefined});
+ const odj=doc([e],{id:'odj',documentType:'cr'});
+ const rd=doc([v],{id:'rd',documentType:'rd'});
+ for(const variant of [
+  {...v,recordedAfter:{gf:10,nr:210}},
+  {...v,nrBefore:205},
+  {...v,recordedBefore:{gf:11,nr:205}},
+  {...v,agentId:'BBB222'},
+  {...v,agentId:undefined},
+  {...v,effective:'2026-02-01'},
+  {...v,recordedBefore:{gf:10,nr:205,agency:'AUTRE AGENCE'}},
+ ]){
+  assert.equal(calculateNRReport([odj,{...rd,events:[variant]}],2026).total,2);
+ }
+ assert.equal(calculateNRReport([odj,{...rd,date:'2026-06-02'}],2026).total,2);
+ assert.equal(calculateNRReport([odj,{...rd,manual:true}],2026).total,2);
+ assert.equal(calculateNRReport([odj,{...rd,events:[{...v,nrSteps:2}]}],2026).total,3);
+ assert.equal(calculateNRReport([{...odj,events:[e,{...e,id:'different',nrBefore:205,nrAfter:210,recordedBefore:{gf:10,nr:205},recordedAfter:{gf:10,nr:210}}]},rd],2026).total,3);
+ assert.equal(calculateNRReport([odj,{...rd,events:[v,{...v,id:'other',recordedBefore:{gf:10,nr:210}}]}],2026).total,3);
+ assert.equal(calculateNRReport([odj,{...rd,status:'review'}],2026).total,1);
+});
+
+test('Une variation de ponctuation et un écart de classement historique ne dupliquent pas un avancement au nombre concordant',()=>{
+ const e=event({id:'complete',name:'AGENT FICTIF-NOM',gfBefore:12,nrBefore:185,nrAfter:195,nrSteps:2,
+  recordedBefore:{gf:11,nr:175,agency:'AMT EST'},recordedAfter:{gf:11,nr:185,agency:'AMT EST'}});
+ const v=event({id:'confirmation',name:'AGENT FICTIF- NOM',nrSteps:2,recordedBefore:{gf:11,nr:185,agency:'AMT EST'},recordedAfter:undefined});
+ const docs=[doc([e],{id:'odj',documentType:'cr'}),doc([v],{id:'rd',documentType:'rd'})];
+ assert.equal(calculateNRReport(docs,2026).total,2);
+ assert.equal(calculateNRReport(docs,2026).rows.length,1);
+});
+
+test('Posthume incomplet : la concordance des deux nombres déclarés empêche le cumul et le mélange des indices',()=>{
+ const e=event({id:'odj',kind:'posthume',effective:'2025-12-01',gfBefore:10,nrBefore:155,nrAfter:165,nrSteps:2,
+  recordedBefore:{gf:10,nr:145,agency:'AMT EST'},recordedAfter:undefined});
+ const v=event({id:'rd',kind:'posthume',effective:e.effective,nrSteps:2,
+  recordedBefore:{gf:10,nr:145,agency:'AMT EST'},recordedAfter:undefined});
+ const docs=[doc([e],{id:'odj',documentType:'cr'}),doc([v],{id:'rd',documentType:'rd'})];
+ const r=calculateNRReport(docs,2025);
+ assert.equal(r.total,2);assert.equal(r.rows.length,1);assert.deepEqual([r.rows[0].beforeNR,r.rows[0].afterNR],[155,165]);
+ assert.equal(calculateNRReport([docs[0],{...docs[1],events:[{...v,nrSteps:3}]}],2025).total,7);
+});
+
+test('Une correction posthume validée plus tard remplace uniquement son ancienne paire ODJ/RD explicitement rapprochée',()=>{
+ const earlier='2026-10-27T10:00:00Z',later='2026-10-29T10:00:00Z';
+ const old=event({id:'old',kind:'posthume',nrBefore:350,nrAfter:360,nrSteps:2,gfBefore:19,
+  recordedBefore:{gf:19,nr:350},recordedAfter:{gf:19,nr:360},approvedAt:earlier,acknowledgedByDocument:{id:'rd',eventId:'rd-old'}});
+ const replacement=event({id:'new',kind:'posthume',nrBefore:350,nrAfter:370,nrSteps:4,gfBefore:19,
+  recordedBefore:{gf:19,nr:350},recordedAfter:{gf:19,nr:370},approvedAt:later});
+ const v=event({id:'rd-old',kind:'posthume',nrSteps:2,recordedBefore:{gf:19,nr:350},recordedAfter:{gf:19,nr:360},approvedAt:earlier});
+ const odj=doc([old,replacement],{id:'odj',documentType:'cr'}),rd=doc([v],{id:'rd',documentType:'rd'});
+ assert.equal(calculateNRReport([odj,rd],2026).total,4);
+ assert.equal(calculateNRReport([odj,rd],2026).rows.length,1);
+ assert.equal(calculateNRReport([{...odj,events:[replacement]},rd],2026).total,6);
+ assert.equal(calculateNRReport([{...odj,events:[old,{...replacement,approvedAt:earlier}]},rd],2026).total,6);
+ assert.equal(calculateNRReport([{...odj,events:[old,replacement,{...replacement,id:'third'}]},rd],2026).total,6);
+});

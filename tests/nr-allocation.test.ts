@@ -43,3 +43,14 @@ test('Un classement obsolète avec un mauvais NNI ne peut pas influencer les tot
  const s=applyNRScopes(base,[{rowId:source.id,agentId:'OTHER1',scope:'outside_ulm',reason:'Ne doit pas être appliqué'}]);
  assert.equal(s.totalOutside,0);assert.equal(s.totalToClarify,1);
 });
+
+
+test('Le classement manuel du RD rapproché reste appliqué à l’ODJ conservé',()=>{
+ const odj={...event('odj','AAA111','AMT EST'),name:'AGENT FICTIF',nrBefore:350,nrAfter:355,nrSteps:1};
+ const rd={...event('rd','AAA111','AMT EST'),name:odj.name,nrSteps:1,recordedBefore:{gf:18,nr:355,agency:'AMT EST'},recordedAfter:undefined};
+ const base=calculateNRReport([{...doc,id:'odj-doc',documentType:'cr',events:[odj]},{...doc,id:'rd-doc',documentType:'rd',events:[rd]}],2026);
+ assert.equal(base.total,1);
+ const earlier={rowId:'rd-doc:rd',agentId:'AAA111',scope:'outside_ulm' as const,reason:'Attribution externe confirmée'};
+ assert.equal(applyNRScopes(base,[earlier]).totalOutside,1);
+ assert.equal(applyNRScopes(base,[earlier,{rowId:'odj-doc:odj',agentId:'AAA111',scope:'ulm',agency:'AMT EST',reason:'Attribution ULM rectifiée'}]).totalUlm,1);
+});
