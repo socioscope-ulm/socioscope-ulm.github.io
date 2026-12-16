@@ -19,6 +19,7 @@ import {manualNRImport,validateManualNR,manualNRReasons} from '../../../lib/csp-
 import {calculateNRReport} from '../../../lib/csp-nr-report';
 import {applyNRScopes,type NRScopeOverride} from '../../../lib/nr-allocation';
 import {snapshot} from '../../../lib/agents';
+import {aggregateNRHeadcounts,cleanNRBudget,emptyNRBudget,validNRYear,validateNRBudget} from '../../../lib/nr-budget';
 import type {CspEvent} from '../../../lib/csp';
 function fail(message:string,status=400):never{throw Object.assign(Error(message),{status});}
 const parse=(row:any)=>{let detail:any={};try{detail=JSON.parse(row.detail||'{}');}catch{}return {...row,detail,rawDetail:detail,rawDetailText:row.detail};};
@@ -49,6 +50,26 @@ function restrictMixedCsp(events:CspEvent[],data:Awaited<ReturnType<typeof cspId
 
 export async function GET(request:Request){if(new URL(request.url).searchParams.get('servicesActifs')==='1')return servicesActifsGet(request);try{
  await agentAuth(request);const p=new URL(request.url).searchParams,id=p.get('id');
+ if(p.get('nrBudget')==='1'){
+  await agentAuth(request,true);
+  const year=Number(p.get('year'));
+  if(!validNRYear(year))fail('Année de suivi NR invalide.');
+  const saved=await resources().bucket.get('nr-budgets/'+year+'.json');
+  const budget=saved?await saved.json<unknown>():emptyNRBudget(year);
+  if(!validateNRBudget(budget)||budget.year!==year)fail('Suivi NR enregistré illisible. Ne pas écraser les données.',500);
+  return Response.json({budget},{headers:{'Cache-Control':'no-store'}});
+ }
+ if(p.get('nrBudget')==='headcounts'){
+  await agentAuth(request,true);
+  const asOf=parisToday();
+  const {data,decisions}=await agentData(true,undefined,asOf);
+  const base=latestAnnual(data,asOf);
+  const source=data.sources.find(s=>s.id===CSP_SOURCE&&s.date===asOf)||base;
+  if(!source||!base)fail('Aucune photographie actuelle validée pour le calcul.',404);
+  const rows=snapshot(data,source.id);
+  if(!rows.length)fail('La photographie actuelle ne contient aucun agent.',409);
+  return Response.json({headcounts:{asOf,sourceDate:base.date,sourceLabel:source.label,...aggregateNRHeadcounts(rows,decisions)}},{headers:{'Cache-Control':'no-store'}});
+ }
  if(p.get('nrReport')==='1'){
   await agentAuth(request,true);
   const year=Number(p.get('year'));
@@ -114,6 +135,13 @@ export async function POST(request:Request){if(new URL(request.url).searchParams
 }catch(e){return agentError(e);}}
 export async function PATCH(request:Request){try{
  await agentAuth(request,true);const b=await request.json();
+ if(b.action==='save-nr-budget'){
+  if(!validateNRBudget(b.budget))fail('Suivi NR invalide : vérifier le taux, l’année et les nombres de NR.');
+  const budget=cleanNRBudget(b.budget);
+  if(budget.headcounts&&budget.headcounts.asOf>parisToday())fail('Date de calcul des effectifs future.');
+  await resources().bucket.put('nr-budgets/'+budget.year+'.json',JSON.stringify(budget),{httpMetadata:{contentType:'application/json'}});
+  return Response.json({ok:true,budget},{headers:{'Cache-Control':'no-store'}});
+ }
  if(b.action==='set-nr-allocation'){
   if(typeof b.rowId!=='string'||b.rowId.length>250||typeof b.agentId!=='string'||b.agentId.length>100||!['ulm','outside_ulm','to_clarify'].includes(b.scope)||typeof b.reason!=='string'||b.reason.trim().length<12||b.reason.length>500||typeof b.agency!=='string'||b.agency.length>180||typeof b.relatedAgency!=='string'||b.relatedAgency.length>180)fail('Classement NR invalide. Indiquer une origine, une agence et un motif explicite.');
   const year=Number(b.year);
@@ -291,4 +319,5 @@ export async function PATCH(request:Request){try{
  if(changed.meta.changes!==1)fail('Le relevé a changé dans une autre fenêtre. Recharger avant de réessayer.',409);
  return Response.json({ok:true,status,validated:chosen.size,recognized:recognizedNow.size,...cspProgress(status,detail)});
 }catch(e){return agentError(e);}}
+
 

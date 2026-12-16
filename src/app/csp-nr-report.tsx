@@ -4,6 +4,7 @@ import {BarChart3,ChevronRight,Download,RefreshCw} from 'lucide-react';
 import {loadAgentCatalog} from '../lib/agent-catalog';
 import {isNRWithoutAgency,type NRReportRow} from '../lib/csp-nr-report';
 import type {AccountedNRRow,NRAllocationScope} from '../lib/nr-allocation';
+import NRBudgetPanel from './nr-budget';
 type Report={year:number;rows:AccountedNRRow[];totalCsp:number;totalManual:number;total:number;toVerify:number;agents:number;totalUlm:number;totalOutside:number;totalToClarify:number;totalRecorded:number;cspUlm:number;manualUlm:number};
 const fmt=(v:number)=>new Intl.NumberFormat('fr-FR').format(v);
 const dated=(s:string)=>/^\d{4}-\d{2}-\d{2}$/.test(s)?s.slice(8)+'/'+s.slice(5,7)+'/'+s.slice(0,4):s;
@@ -15,7 +16,7 @@ function csv(rows:NRReportRow[],year:number){
  const url=URL.createObjectURL(new Blob([contents],{type:'text/csv;charset=utf-8'}));
  const a=document.createElement('a');a.href=url;a.download='bilan-nr-ulm-'+year+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-export default function CspNRReport(){
+function CspNRAttributedReport(){
  const [year,setYear]=useState(new Date().getFullYear());
  const [report,setReport]=useState<Report|null>(null);
  const [busy,setBusy]=useState(false);
@@ -92,8 +93,8 @@ export default function CspNRReport(){
   item.total+=r.nr!;item.agents.add(r.agentId||r.name);acc[r.documentId]=item;return acc;
  },{})).sort((a,b)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name,'fr'));
  const years=Array.from({length:Math.max(1,new Date().getFullYear()-2023)},(_,i)=>new Date().getFullYear()-i);
- return <details className="document-folder" aria-label="Bilan annuel des NR attribués" onToggle={event=>{if(event.currentTarget.open)setHasOpened(true);}}>
-  <summary><ChevronRight size={16} className="folder-chevron"/><BarChart3 size={20}/><strong>Bilan annuel des NR attribués</strong><span className="badge">Afficher le bilan</span></summary>
+ return <details className="document-folder" aria-label="NR attribués" onToggle={event=>{if(event.currentTarget.open)setHasOpened(true);}}>
+  <summary><ChevronRight size={16} className="folder-chevron"/><BarChart3 size={20}/><strong>NR attribués</strong><span className="badge">Afficher le bilan</span></summary>
   <div className="document-folder-content">
   <p>Attributions validées du 1er janvier au 31 décembre, classées par date d’effet. Ce bilan est indépendant des règles de validation des CSP.</p>
   <div style={{display:'flex',flexWrap:'wrap',alignItems:'end',gap:12,margin:'14px 0'}}>
@@ -141,5 +142,14 @@ export default function CspNRReport(){
    <p className="filter-note" style={{marginTop:12}}>Une décision déjà reconnue par un autre ODJ/RD n’est comptée qu’une fois. Nominations à NR constant, candidatures non retenues et mouvements non approuvés sont exclus. Les corrections manuelles sont présentées séparément.</p>
   </>}
   </div>
+ </details>;
+}
+
+
+/** Two independent panels, with lazy loading of both reports. */
+export default function CspNRReport(){
+ return <details className="document-folder" aria-label="Bilan de NR">
+  <summary><ChevronRight size={16} className="folder-chevron"/><BarChart3 size={20}/><strong>Bilan de NR</strong><span className="badge">2 sous-rubriques</span></summary>
+  <div className="document-folder-content"><CspNRAttributedReport/><NRBudgetPanel/></div>
  </details>;
 }

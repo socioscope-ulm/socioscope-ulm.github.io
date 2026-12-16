@@ -1,0 +1,65 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+import {emptyNRBudget} from '../src/lib/nr-budget.ts';
+import {createCachedRead} from '../server/result-cache.ts';
+
+test('annual NR budget API is admin-only, stores aggregates per year and reads fresh effectifs',async()=>{
+ const objects=new Map<string,string>();
+ (globalThis as any).__nrBudgetFixture={objects};
+ const bundle=await build({entryPoints:[new URL('../src/app/api/csp/route.ts',import.meta.url).pathname],bundle:true,write:false,platform:'node',format:'esm',plugins:[{name:'nr-budget-fixture',setup(build){
+  build.onResolve({filter:/\/(store|agents-store)(\.ts)?$/},a=>({path:a.path.split('/').at(-1)!.replace('.ts',''),namespace:'nr-fixture'}));
+  build.onResolve({filter:/\/storage(\.ts)?$/},()=>({path:'storage',namespace:'nr-storage-fixture'}));
+  build.onLoad({filter:/.*/,namespace:'nr-storage-fixture'},()=>({contents:'export const db={};export const bucket={};'}));
+  build.onLoad({filter:/.*/,namespace:'nr-fixture'},a=>({resolveDir:new URL('..',import.meta.url).pathname,contents:a.path==='agents-store'?`
+   import {accessError} from '${new URL('../src/lib/access.ts',import.meta.url).pathname}';
+   export async function agentAuth(req,write=false){const error=accessError(req,write);if(error)throw Object.assign(Error((await error.json()).error),{status:error.status});}
+   export const agentError=e=>Response.json({error:e.message},{status:e.status||500});
+   export async function cspIdentityData(data){return data;}
+   export async function agentData(){return {decisions:[],data:{sources:[{id:'annual',primary:true,date:'2025-12-31',label:'Photographie fictive'}],records:[
+    {agentId:'fict-a',nni:'fict-a',source:'annual',agency:'Agence A'},
+    {agentId:'fict-b',nni:'fict-b',source:'annual',agency:'Agence B'},
+    {agentId:'fict-c',nni:'fict-c',source:'annual',agency:'Agence A'}
+   ],events:[],issues:[],updated:''}};}
+  `:`
+   export function resources(){const objects=globalThis.__nrBudgetFixture.objects;return {bucket:{
+    async get(key){return objects.has(key)?{json:async()=>JSON.parse(objects.get(key))}:null;},
+    async put(key,value){objects.set(key,value);}
+   }};}
+  `}));
+ }}]});
+ const route=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+ const get=(query:string,role='admin')=>route.GET(new Request('https://fixture.test/api/csp?'+query,{headers:{'oai-authenticated-user-id':'fixture','x-socioscope-role':role}}));
+ const save=(budget:unknown,role='admin')=>route.PATCH(new Request('https://fixture.test/api/csp',{method:'PATCH',headers:{'Content-Type':'application/json','oai-authenticated-user-id':'fixture','x-socioscope-role':role},body:JSON.stringify({action:'save-nr-budget',budget})}));
+ assert.equal((await get('nrBudget=1&year=2027','viewer')).status,403);
+ assert.equal((await get('nrBudget=headcounts','viewer')).status,403);
+ assert.equal((await get('nrBudget=1&year=abc')).status,400);
+ assert.deepEqual((await (await get('nrBudget=1&year=2027')).json()).budget,emptyNRBudget(2027));
+ const response=await get('nrBudget=headcounts');assert.equal(response.status,200);
+ const {headcounts}=await response.json();
+ assert.deepEqual(headcounts.agencies,[{agency:'Agence A',effectif:2},{agency:'Agence B',effectif:1}]);
+ const budget={...emptyNRBudget(2027),rate:1.8,headcounts,tracking:[{agency:'Agence A',allocated:5,distributed:3}]};
+ assert.equal((await save(budget,'viewer')).status,403);
+ assert.equal((await save({...budget,rate:-1})).status,400);
+ assert.equal(objects.size,0);
+ assert.equal((await save(budget)).status,200);
+ assert.equal(objects.size,1);
+ assert.ok(objects.has('nr-budgets/2027.json'));
+ assert.deepEqual((await (await get('nrBudget=1&year=2027')).json()).budget,budget);
+ assert.deepEqual((await (await get('nrBudget=1&year=2028')).json()).budget,emptyNRBudget(2028));
+ const edited={...budget,rate:2.1,tracking:[{agency:'Agence A',allocated:5,distributed:4}]};
+ assert.equal((await save(edited)).status,200);
+ assert.deepEqual((await (await get('nrBudget=1&year=2027')).json()).budget,edited);
+ delete (globalThis as any).__nrBudgetFixture;
+});
+
+test('budget and current headcount reads bypass the agent result cache',async()=>{
+ let computed=0;
+ const read=createCachedRead({read:async()=>{throw Error('must not access cache');},claim:async()=>false,write:async()=>{},release:async()=>{}},'fixture');
+ const compute=async()=>Response.json({computed:++computed});
+ for(const query of ['nrBudget=1&year=2027','nrBudget=headcounts','nrBudget=1&year=2027']){
+  const r=await read(new Request('https://fixture.test/api/csp?'+query),'/api/csp','fixture:admin',compute);
+  assert.equal(r.headers.get('X-Socioscope-Cache'),null);
+ }
+ assert.equal(computed,3);
+});

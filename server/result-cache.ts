@@ -26,6 +26,8 @@ export function createCachedRead(store:ResultStore,namespace:string,options:{sle
  return async(request:Request,path:string,scope:string,compute:()=>Promise<Response>):Promise<Response>=>{
   // Administrator diagnostics must reflect the current CSP validations on every refresh.
   if(path==='/api/agents'&&new URL(request.url).searchParams.get('view')==='csp-alerts')return compute();
+  // The NR budget lives in private storage, outside the DB result-cache revision.
+  if(path==='/api/csp'&&new URL(request.url).searchParams.has('nrBudget'))return compute();
   if(!cacheableAgentRead(request.method,path))return compute();
   const key=await resultCacheKey(namespace,path,new URL(request.url).search,scope);
   const owner=crypto.randomUUID();let snapshot:CacheSnapshot;let owns=false;
@@ -63,4 +65,5 @@ export function createCachedRead(store:ResultStore,namespace:string,options:{sle
   return mark(response,'MISS');
  };
 }
+
 
