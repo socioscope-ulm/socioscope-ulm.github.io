@@ -302,3 +302,12 @@
 .nr-allocation-editor textarea{min-height:110px;padding:10px;font:inherit;font-size:14px;resize:vertical}
 .nr-allocation-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .nr-allocation-editor .nr-allocation-actions button{margin-left:0}
+
+
+/* Bilan NR : le total et son libellé restent dans leur propre cellule. */
+.nr-tracking-table tfoot th,.nr-tracking-table tfoot td{border-top:2px solid var(--border);vertical-align:top}
+.nr-tracking-table tfoot th{white-space:normal;color:var(--ink);font-size:12px}
+.nr-tracking-table tfoot input{display:block}
+.nr-tracking-table tfoot small{display:block;white-space:normal;overflow-wrap:anywhere;line-height:1.4;margin-top:5px;font-weight:500;color:var(--muted);max-width:145px}
+.nr-tracking-table .nr-tracking-total-value{display:block;font-size:15px;line-height:1.4;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(max-width:760px){.nr-tracking-table tfoot th,.nr-tracking-table tfoot td{padding:12px}}
