@@ -2,7 +2,8 @@
 export type NRReportEvent = {
   id:string; name:string; agentId?:string; kind:string; effective:string; selected?:boolean;
   approved?:boolean; approvedAt?:string; candidacy?:boolean; nonRetained?:boolean; nonRetainedByRD?:unknown;
-  acknowledgedByDocument?:{id?:string;eventId?:string;[key:string]:unknown}; acknowledgedByRD?:unknown;
+  acknowledgedByDocument?:{id?:string;eventId?:string;[key:string]:unknown}; acknowledgedByRD?:{id?:string;eventId?:string};
+  movementReason?:string; observations?:string; bordereauTitle?:string; note?:string;
   agency?:string; job?:string; team?:string; reference?:string; gfDelta?:number;
   gfBefore?:number; gfAfter?:number; nrBefore?:number; nrAfter?:number; nrSteps?:number;
   recordedBefore?:{gf?:number;nr?:number;agency?:string};
@@ -13,12 +14,21 @@ export type NRReportRow = {
  id:string;agentId:string;name:string;effective:string;agency:string;
  kind:string;motif:string;beforeNR:number|null;afterNR:number|null;
  beforeGF:number|null;afterGF:number|null;nr:number|null;source:'csp'|'manual';
+ pot?:'ordinary'|'parcours_mandates';potEvidence?:string;
  documentId:string;document:string;meetingDate:string;supportingDocument?:string;reconciledRowIds?:string[];justification:'écart NR'|'nombre de NR déclaré'|'à vérifier';
 };
 const labels:Record<string,string>={avancement:'Avancement au choix',reclassement:'Reclassement',nomination:'Nomination',mesure:'Mesure salariale',posthume:'Avancement à titre posthume'};
 const hasNR=(x:unknown):x is number=>typeof x==='number'&&Number.isInteger(x)&&x>=0&&x<=1000&&x%5===0;
 const hasGF=(x:unknown):x is number=>typeof x==='number'&&Number.isInteger(x)&&x>=0&&x<=30;
 const normalized=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
+/** Le pot dépend du motif imprimé, non du statut syndical de l'agent. */
+export function isParcoursMandatesText(value:unknown):boolean{
+ if(typeof value!=='string')return false;
+ const n=normalized(value).replace(/[^A-Z0-9 ]+/g,' ').replace(/\s+/g,' ');
+ return /\b(?:ACCORDS? )?PARCOURS (?:DES? |DU )?MANDATEE?S?\b/.test(n)&&
+  !/\b(?:HORS|SAUF|EXCLU[ST]?|NON|SANS) (?:L |DE L |DE |DU )?(?:ACCORDS? )?PARCOURS (?:DES? |DU )?MANDATEE?S?\b/.test(n);
+}
+export const nrPotLabel=(row:Pick<NRReportRow,'pot'>)=>row.pot==='parcours_mandates'?'Accord Parcours mandatés':'Hors accord Parcours mandatés';
 const agencyOf=(e:NRReportEvent)=>String(e.recordedBefore?.agency||e.recordedAfter?.agency||e.agency||'').trim()||'Agence non renseignée';
 
 /** Repère les NR déjà attribués qui ne peuvent pas être ventilés par agence. */
@@ -38,6 +48,7 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
  // This reconciliation is read-only and does not change validated events.
  const alreadyReportedOdj=new Set<string>();
  const odjProofForRd=new Map<string,string>();
+ const odjRowForRd=new Map<string,string>();
  const approved=(e:NRReportEvent)=>e.selected===true&&e.approved===true&&
   !e.candidacy&&!e.nonRetained&&!e.nonRetainedByRD&&
   !e.acknowledgedByDocument&&!e.acknowledgedByRD;
@@ -73,6 +84,7 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
   if(allRdMatches.length!==1)continue;
   alreadyReportedOdj.add(odj.id+':'+e.id);
   odjProofForRd.set(rd.id+':'+source.id,odj.name);
+  odjRowForRd.set(rd.id+':'+source.id,odj.id+':'+e.id);
  }
  // Match already-approved ODJ/RD advancements from one meeting by their
  // *documented* NR interval. The stored situation can reflect a later
@@ -94,6 +106,7 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
   const match=rdMatches[0];
   if(!odjProofForRd.has(match.rd.id+':'+match.event.id))
    odjProofForRd.set(match.rd.id+':'+match.event.id,odj.name);
+  odjRowForRd.set(match.rd.id+':'+match.event.id,odj.id+':'+e.id);
  }
  // Reconcile approved ODJ/RD salary awards without changing their history.
  // Same NNI and meeting, kind, effective date and a unique counterpart are
@@ -284,6 +297,46 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
    ([['gfBefore',c.beforeGF],['gfAfter',c.afterGF],['nrBefore',c.beforeNR],['nrAfter',c.afterNR],['nrSteps',2]] as const).every(([key,value])=>e[key]===undefined||e[key]===null||e[key]===value)&&
    (e.recordedAfter?.gf===undefined||e.recordedAfter.gf===c.afterGF)&&(e.recordedAfter?.nr===undefined||e.recordedAfter.nr===c.afterNR));
   if(new Set(matches.map(c=>JSON.stringify([c.beforeGF,c.afterGF,c.beforeNR,c.afterNR]))).size===1)rows.splice(i,1);
+ }
+ // Classify only after accounting/deduplication. No NR is added or removed.
+ // An exact acknowledgement or accounting reconciliation may transmit the
+ // printed motive from one piece to the retained row, never to another award.
+ const sourceRecords=documents.filter(d=>d.status==='validated').flatMap(doc=>(doc.events||[])
+  .filter(e=>e.selected===true&&e.approved===true&&!e.candidacy&&!e.nonRetained&&!e.nonRetainedByRD)
+  .map(event=>({doc,event,id:doc.id+':'+event.id})));
+ const sourcesById=new Map(sourceRecords.map(s=>[s.id,s]));
+ const movementKey=(s:typeof sourceRecords[number])=>JSON.stringify([s.doc.date,s.event.agentId,nameTokens(s.event.name),s.event.kind,s.event.effective]);
+ const sourcesByMovement=new Map<string,typeof sourceRecords>();
+ for(const source of sourceRecords){
+  const key=movementKey(source),group=sourcesByMovement.get(key)||[];
+  group.push(source);sourcesByMovement.set(key,group);
+ }
+ const evidence=(s:typeof sourceRecords[number])=>{
+  const e=s.event;
+  const annotation=[e.movementReason,e.observations,e.bordereauTitle,...(s.doc.manual?[e.note]:[])].find(isParcoursMandatesText);
+  return annotation?annotation+' — '+s.doc.name:undefined;
+ };
+ for(const row of rows){
+  row.pot='ordinary';
+  const own=sourcesById.get(row.id);
+  if(!own)continue;
+  const exactLinks=new Set([...(row.reconciledRowIds||[]),odjRowForRd.get(row.id)].filter(Boolean));
+  const linkOf=(e:NRReportEvent)=>e.acknowledgedByDocument||e.acknowledgedByRD;
+  const link=linkOf(own.event);
+  if(link?.id&&link.eventId)exactLinks.add(link.id+':'+link.eventId);
+  const related=(sourcesByMovement.get(movementKey(own))||[]).filter(s=>{
+   if(s.id===row.id||s.doc.manual||own.doc.manual||s.doc.date!==own.doc.date||
+    !sameMovement(own.event,s.event))return false;
+   const back=linkOf(s.event);
+   if(exactLinks.has(s.id)||back?.id===own.doc.id&&back.eventId===own.event.id)return true;
+   // An identical documentary NR interval from a duplicate source is safe
+   // even where old imports have no explicit acknowledgement.
+   return ['cr','rd'].includes(s.doc.documentType||'')&&s.doc.documentType!==own.doc.documentType&&
+    hasNR(s.event.nrBefore)&&hasNR(s.event.nrAfter)&&s.event.nrBefore===row.beforeNR&&
+    s.event.nrAfter===row.afterNR;
+  });
+  const proof=evidence(own)||related.map(evidence).find(Boolean);
+  if(proof){row.pot='parcours_mandates';row.potEvidence=proof;}
  }
  rows.sort((a,b)=>a.effective.localeCompare(b.effective)||a.agency.localeCompare(b.agency,'fr')||a.name.localeCompare(b.name,'fr'));
  const counted=rows.filter(r=>r.nr!==null);
