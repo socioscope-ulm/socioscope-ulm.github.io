@@ -19,7 +19,7 @@ import {manualNRImport,validateManualNR,manualNRReasons} from '../../../lib/csp-
 import {calculateNRReport} from '../../../lib/csp-nr-report';
 import {applyNRScopes,type NRScopeOverride} from '../../../lib/nr-allocation';
 import {snapshot} from '../../../lib/agents';
-import {aggregateNRHeadcounts,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,summarizeNRDistribution,usesAutomaticNRDistribution,validNRYear,validateNRBudget} from '../../../lib/nr-budget';
+import {aggregateNRHeadcounts,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,isNRYearEndHeadcounts,summarizeNRDistribution,usesAutomaticNRDistribution,validNRYear,validateNRBudget} from '../../../lib/nr-budget';
 import type {CspEvent} from '../../../lib/csp';
 function fail(message:string,status=400):never{throw Object.assign(Error(message),{status});}
 const parse=(row:any)=>{let detail:any={};try{detail=JSON.parse(row.detail||'{}');}catch{}return {...row,detail,rawDetail:detail,rawDetailText:row.detail};};
@@ -64,17 +64,16 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
   const today=parisToday();
   const year=p.has('year')?Number(p.get('year')):Number(today.slice(0,4));
   if(!validNRYear(year))fail('Année de calcul NR invalide.');
-  const historical=year<Number(today.slice(0,4));
-  const referenceDate=nrBudgetReferenceDate(today,year);
-  // For a closed year, use its published photograph, not today's projection.
-  const {data,decisions}=await agentData(true,undefined,referenceDate,!historical);
+  const referenceDate=nrBudgetReferenceDate(year);
+  if(referenceDate>today)fail('Les effectifs de clôture au 31/12/'+year+' ne sont pas encore disponibles. Le suivi des enveloppes reste possible.',409);
+  // Read only the published individual photograph: no rolling CSP projection.
+  const {data,decisions}=await agentData(true,undefined,referenceDate,false);
   const base=latestAnnual(data,referenceDate);
-  if(historical&&(!base||!base.date.startsWith(year+'-')))fail('Aucune photographie d’effectifs validée en '+year+'. Le suivi manuel reste possible.',404);
-  const source=historical?base:data.sources.find(s=>s.id===CSP_SOURCE&&s.date===referenceDate)||base;
-  if(!source||!base)fail('Aucune photographie actuelle validée pour le calcul.',404);
-  const rows=snapshot(data,source.id);
-  if(!rows.length)fail('La photographie de référence ne contient aucun agent.',409);
-  return Response.json({headcounts:{asOf:historical?base.date:today,sourceDate:base.date,sourceLabel:source.label,...aggregateNRHeadcounts(rows,decisions,historical?base.date:undefined)}},{headers:{'Cache-Control':'no-store'}});
+  if(!base||base.date!==referenceDate||!base.primary)fail('Aucune photographie complète d’effectifs validée au 31/12/'+year+'. Importer la photographie de clôture pour calculer les NR théoriques. Le suivi des enveloppes reste possible.',404);
+  const rows=snapshot(data,base.id);
+  if(!rows.length)fail('La photographie de clôture ne contient aucun agent.',409);
+  const headcounts={asOf:referenceDate,sourceDate:base.date,sourceLabel:base.label,...aggregateNRHeadcounts(rows,decisions,referenceDate)};
+  return Response.json({headcounts},{headers:{'Cache-Control':'no-store'}});
  }
  if(p.get('nrReport')==='1'||p.get('nrBudget')==='distributed'){
   await agentAuth(request,true);
@@ -148,6 +147,11 @@ export async function PATCH(request:Request){try{
   if(!validateNRBudget(b.budget))fail('Suivi NR invalide : vérifier le taux, l’année et les nombres de NR.');
   const budget=cleanNRBudget(b.budget);
   if(budget.headcounts&&budget.headcounts.asOf>parisToday())fail('Date de calcul des effectifs future.');
+  if(budget.headcounts&&!isNRYearEndHeadcounts(budget.headcounts,budget.year)){
+   const existing=await resources().bucket.get('nr-budgets/'+budget.year+'.json');
+   const previous=existing?await existing.json<unknown>():null;
+   if(!validateNRBudget(previous)||previous.year!==budget.year||JSON.stringify(cleanNRBudget(previous).headcounts)!==JSON.stringify(budget.headcounts))fail('Les effectifs de référence doivent correspondre à la photographie de clôture du 31/12/'+budget.year+'.');
+  }
   await resources().bucket.put('nr-budgets/'+budget.year+'.json',JSON.stringify(budget),{httpMetadata:{contentType:'application/json'}});
   return Response.json({ok:true,budget},{headers:{'Cache-Control':'no-store'}});
  }

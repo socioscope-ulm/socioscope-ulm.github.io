@@ -3,7 +3,7 @@ import {calculateNRReport,type NRReportEvent} from '../src/lib/csp-nr-report.ts'
 import {applyNRScopes} from '../src/lib/nr-allocation.ts';
 const event=(id:string,agency:string,nr:number):NRReportEvent=>({id,agentId:'FICTIF-'+id,name:'AGENT FICTIF '+id,kind:'avancement',effective:'2026-01-01',selected:true,approved:true,recordedBefore:{gf:8,nr:120,agency},recordedAfter:{gf:8,nr,agency}});
 import assert from 'node:assert/strict';
-import {aggregateNRHeadcounts,budgetTrackingRows,budgetTrackingTotals,summarizeNRDistribution,validateNRDistribution,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,nrAgencyKey,remainingNR,theoreticalNR,trackingTotals,validateNRBudget,NR_UNKNOWN_AGENCY} from '../src/lib/nr-budget.ts';
+import {aggregateNRHeadcounts,budgetTrackingRows,budgetTrackingTotals,summarizeNRDistribution,validateNRDistribution,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,isNRYearEndHeadcounts,nrAgencyKey,remainingNR,theoreticalNR,trackingTotals,validateNRBudget,NR_UNKNOWN_AGENCY} from '../src/lib/nr-budget.ts';
 
 test('annual rate uses percentage points, deducts 0.15 and divides by 2.3',()=>{
  assert.ok(Math.abs(theoreticalNR(1.8,100)!-71.73913043478261)<1e-10);
@@ -56,10 +56,10 @@ test('annual storage validates numbers, dates and unique agencies, removes unexp
  assert.deepEqual(cleanNRBudget({...budget,unrequested:'discard'} as any),budget);
 });
 
-test('closed years use an end-of-year reference, not the current snapshot',()=>{
- assert.equal(nrBudgetReferenceDate('2026-12-16',2025),'2025-12-31');
- assert.equal(nrBudgetReferenceDate('2026-12-16',2026),'2026-12-16');
- assert.equal(nrBudgetReferenceDate('2026-12-16',2027),'2026-12-16');
+test('theoretical budgets always target December 31 of the selected year',()=>{
+ assert.equal(nrBudgetReferenceDate(2025),'2025-12-31');
+ assert.equal(nrBudgetReferenceDate(2026),'2026-12-31');
+ assert.equal(nrBudgetReferenceDate(2027),'2027-12-31');
  assert.equal(nrAgencyKey('  Agénce   A '),nrAgencyKey('AGENCE A'));
 });
 test('historical headcounts only exclude executive status documented at that date',()=>{
@@ -100,4 +100,18 @@ test('from 2026 distribution follows the annual accounting report, not budget en
  assert.equal(budgetTrackingTotals(budgetTrackingRows(history,distribution),history,distribution).distributed,99);
  assert.equal(JSON.stringify(budget),before);
  assert.equal(validateNRDistribution({...distribution,totalUlm:6}),false);
+});
+
+test('a saved rolling or older photo is kept for tracking but is not eligible for the theoretical calculation',()=>{
+ const photo={asOf:'2025-12-31',sourceDate:'2025-12-31',sourceLabel:'Photographie fictive',agencies:[{agency:'Agence A',effectif:50}],pending:0,executives:0};
+ assert.equal(isNRYearEndHeadcounts(photo,2025),true);
+ assert.equal(isNRYearEndHeadcounts(photo,2026),false);
+ assert.equal(isNRYearEndHeadcounts({...photo,asOf:'2025-12-16',sourceDate:'2025-12-16'},2025),false);
+ assert.equal(isNRYearEndHeadcounts({...photo,sourceDate:'2025-11-30'},2025),false);
+ assert.equal(isNRYearEndHeadcounts({...photo,agencies:[]},2025),false);
+ assert.equal(isNRYearEndHeadcounts(null,2025),false);
+ const legacy={...emptyNRBudget(2026),rate:1.8,headcounts:photo,tracking:[{agency:'Agence A',allocated:20,distributed:10}]};
+ assert.ok(validateNRBudget(legacy));
+ assert.deepEqual(cleanNRBudget(legacy),legacy);
+ assert.deepEqual(budgetTrackingRows(legacy,null),[{agency:'Agence A',allocated:20,distributed:null}]);
 });

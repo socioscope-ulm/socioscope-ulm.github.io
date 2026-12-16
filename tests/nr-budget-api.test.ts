@@ -4,11 +4,12 @@ import {build} from 'esbuild';
 import {emptyNRBudget} from '../src/lib/nr-budget.ts';
 import {createCachedRead} from '../server/result-cache.ts';
 
-test('annual NR budget API is admin-only, stores aggregates per year and reads fresh effectifs',async()=>{
+test('annual NR budget API is admin-only, stores aggregates per year and uses only the December 31 photograph',async()=>{
  const objects=new Map<string,string>();
  const event={id:'one',name:'AGENT FICTIF',agentId:'FA0011',kind:'avancement',effective:'2026-01-01',selected:true,approved:true,recordedBefore:{gf:8,nr:120,agency:'Agence A'},recordedAfter:{gf:8,nr:125,agency:'Agence A'}};
  const documents=[{id:'csp-fictif-1',name:'Document fictif',date:'2026-03-01',status:'validated',created:'2026-03-01T10:00:00Z',detail:JSON.stringify({kind:'csp',documentType:'rd',events:[event]})}];
- (globalThis as any).__nrBudgetFixture={objects,documents};
+ const calls:any[]=[];
+ (globalThis as any).__nrBudgetFixture={objects,documents,calls};
  const bundle=await build({entryPoints:[new URL('../src/app/api/csp/route.ts',import.meta.url).pathname],bundle:true,write:false,platform:'node',format:'esm',plugins:[{name:'nr-budget-fixture',setup(build){
   build.onResolve({filter:/\/(store|agents-store)(\.ts)?$/},a=>({path:a.path.split('/').at(-1)!.replace('.ts',''),namespace:'nr-fixture'}));
   build.onResolve({filter:/\/storage(\.ts)?$/},()=>({path:'storage',namespace:'nr-storage-fixture'}));
@@ -18,7 +19,11 @@ test('annual NR budget API is admin-only, stores aggregates per year and reads f
    export async function agentAuth(req,write=false){const error=accessError(req,write);if(error)throw Object.assign(Error((await error.json()).error),{status:error.status});}
    export const agentError=e=>Response.json({error:e.message},{status:e.status||500});
    export async function cspIdentityData(data){return data;}
-   export async function agentData(){return {decisions:[],data:{sources:[{id:'annual',primary:true,date:'2025-12-31',label:'Photographie fictive'}],records:[
+   export async function agentData(...args){globalThis.__nrBudgetFixture.calls.push(args);return {decisions:[],data:{sources:[
+    {id:'annual',primary:true,date:'2025-12-31',label:'Photographie fictive'},
+    {id:'older',primary:true,date:'2024-12-30',label:'Photographie antérieure fictive'},
+    {id:'partial',primary:false,status:'validated',date:'2023-12-31',label:'Photographie partielle fictive'}
+   ],records:[
     {agentId:'fict-a',nni:'fict-a',source:'annual',agency:'Agence A'},
     {agentId:'fict-b',nni:'fict-b',source:'annual',agency:'Agence B'},
     {agentId:'fict-c',nni:'fict-c',source:'annual',agency:'Agence A'}
@@ -50,17 +55,22 @@ test('annual NR budget API is admin-only, stores aggregates per year and reads f
 
  assert.equal((await get('nrBudget=1&year=abc')).status,400);
  assert.deepEqual((await (await get('nrBudget=1&year=2027')).json()).budget,emptyNRBudget(2027));
- const response=await get('nrBudget=headcounts');assert.equal(response.status,200);
+ const response=await get('nrBudget=headcounts&year=2025');assert.equal(response.status,200);
  const {headcounts}=await response.json();
- const historicalResponse=await get('nrBudget=headcounts&year=2025');assert.equal(historicalResponse.status,200);
- const historical=(await historicalResponse.json()).headcounts;assert.equal(historical.asOf,'2025-12-31');assert.equal(historical.sourceDate,'2025-12-31');
+ assert.equal(headcounts.asOf,'2025-12-31');assert.equal(headcounts.sourceDate,'2025-12-31');
+ assert.deepEqual(calls.at(-1),[true,undefined,'2025-12-31',false]);
  assert.equal((await get('nrBudget=headcounts&year=2024')).status,404);
+ assert.equal((await get('nrBudget=headcounts&year=2023')).status,404);
+ const callCount=calls.length;
+ assert.equal((await get('nrBudget=headcounts&year=2100')).status,409);
+ assert.equal(calls.length,callCount);
  assert.equal((await get('nrBudget=headcounts&year=abc')).status,400);
  assert.deepEqual(headcounts.agencies,[{agency:'Agence A',effectif:2},{agency:'Agence B',effectif:1}]);
- const budget={...emptyNRBudget(2027),rate:1.8,weighting:10,unitDistributed:4,headcounts,tracking:[{agency:'Agence A',allocated:5,distributed:3}]};
+ const budget={...emptyNRBudget(2027),rate:1.8,weighting:10,unitDistributed:4,tracking:[{agency:'Agence A',allocated:5,distributed:3}]};
  assert.equal((await save(budget,'viewer')).status,403);
  assert.equal((await save({...budget,rate:-1})).status,400);
  assert.equal((await save({...budget,weighting:20})).status,400);
+ assert.equal((await save({...budget,headcounts})).status,400);
  assert.equal(objects.size,0);
  assert.equal((await save(budget)).status,200);
  assert.equal(objects.size,1);
@@ -77,6 +87,15 @@ test('annual NR budget API is admin-only, stores aggregates per year and reads f
  assert.equal((await save(edited)).status,200);
  assert.deepEqual((await (await get('nrBudget=1&year=2027')).json()).budget,edited);
  assert.deepEqual((await (await get('nrBudget=1&year=2024')).json()).budget,historyBudget);
+ const closed={...emptyNRBudget(2025),rate:1.8,headcounts};
+ assert.equal((await save(closed)).status,200);
+ assert.deepEqual((await (await get('nrBudget=1&year=2025')).json()).budget,closed);
+ const oldRolling={...emptyNRBudget(2026),headcounts:{...headcounts,asOf:'2026-06-30'},unitAllocated:20};
+ objects.set('nr-budgets/2026.json',JSON.stringify(oldRolling));
+ const existing={...oldRolling,unitAllocated:25};
+ assert.equal((await save(existing)).status,200);
+ assert.deepEqual((await (await get('nrBudget=1&year=2026')).json()).budget,existing);
+ assert.equal((await save({...existing,headcounts:{...existing.headcounts,asOf:'2026-07-01'}})).status,400);
  delete (globalThis as any).__nrBudgetFixture;
 });
 
