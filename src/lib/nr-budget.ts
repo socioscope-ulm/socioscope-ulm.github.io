@@ -1,5 +1,6 @@
 /** Enveloppes annuelles prévisionnelles : indépendantes de la comptabilité CSP. */
 import {isNRWithoutAgency} from './csp-nr-report.ts';
+import type {NRAccountingSummary} from './nr-allocation.ts';
 
 export const NR_UNKNOWN_AGENCY='Agence non renseignée';
 export const NR_WEIGHTINGS=[0,5,10,15] as const;
@@ -50,6 +51,59 @@ export function nrBudgetReferenceDate(today:string,year:number):string{
 }
 export function nrAgencyKey(value:string):string{
  return value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().replace(/\s+/g,' ').toUpperCase();
+}
+/** Historical figures before 2026 remain manual; the validated annual NR
+ * accounting report is authoritative from 2026 onward. */
+export const NR_AUTOMATIC_START_YEAR=2026;
+export const usesAutomaticNRDistribution=(year:number)=>year>=NR_AUTOMATIC_START_YEAR;
+export type NRDistribution={year:number;agencies:{agency:string;distributed:number}[];totalUlm:number;totalOutside:number;totalToClarify:number;toVerify:number};
+/** Use the exact same accounted rows and total ULM as the annual NR report.
+ * Agency labels are normalized only when matching equivalent spellings. */
+export function summarizeNRDistribution(report:NRAccountingSummary&{year:number;toVerify:number}):NRDistribution{
+ const agencies=new Map<string,{agency:string;distributed:number}>();
+ for(const row of report.rows){
+  if(row.allocationScope!=='ulm')continue;
+  const agency=isNRWithoutAgency({agency:row.accountingAgency,nr:1})?NR_UNKNOWN_AGENCY:row.accountingAgency.trim();
+  const key=nrAgencyKey(agency),entry=agencies.get(key)||{agency,distributed:0};
+  if(row.nr!==null)entry.distributed+=row.nr;
+  agencies.set(key,entry);
+ }
+ return {year:report.year,agencies:[...agencies.values()].sort((a,b)=>a.agency.localeCompare(b.agency,'fr')),totalUlm:report.totalUlm,totalOutside:report.totalOutside,totalToClarify:report.totalToClarify,toVerify:report.toVerify};
+}
+export function validateNRDistribution(value:unknown):value is NRDistribution{
+ const d=value as NRDistribution;
+ return !!d&&typeof d==='object'&&validNRYear(d.year)&&usesAutomaticNRDistribution(d.year)&&
+  [d.totalUlm,d.totalOutside,d.totalToClarify,d.toVerify].every(validNRCount)&&
+  Array.isArray(d.agencies)&&d.agencies.every(r=>!!r&&validAgency(r.agency)&&validNRCount(r.distributed))&&
+  new Set(d.agencies.map(r=>nrAgencyKey(r.agency))).size===d.agencies.length&&
+  d.agencies.reduce((sum,r)=>sum+r.distributed,0)===d.totalUlm;
+}
+/** Merge the saved envelopes, the demographic photograph and reporting agencies.
+ * Preserve old manual numbers in storage, but never mix them with the live
+ * report. A missing/unavailable report yields a null consumption, not zero. */
+export function budgetTrackingRows(budget:NRBudget,distribution:NRDistribution|null):NRTrackingRow[]{
+ const byAgency=new Map<string,NRTrackingRow>(budget.tracking.map(r=>[r.agency,{...r}]));
+ const keys=new Set([...byAgency.keys()].map(nrAgencyKey));
+ const automatic=usesAutomaticNRDistribution(budget.year);
+ const current=automatic&&distribution?.year===budget.year?distribution:null;
+ for(const {agency} of [...(budget.headcounts?.agencies||[]),...(current?.agencies||[])]){
+  if(!keys.has(nrAgencyKey(agency))){byAgency.set(agency,{agency,allocated:null,distributed:null});keys.add(nrAgencyKey(agency));}
+ }
+ if(automatic){
+  const remaining=new Map((current?.agencies||[]).map(r=>[nrAgencyKey(r.agency),r.distributed]));
+  for(const row of byAgency.values()){
+   const key=nrAgencyKey(row.agency);
+   row.distributed=current?(remaining.get(key)??0):null;
+   remaining.delete(key); // legacy duplicate spelling: never double-count a distribution
+  }
+ }
+ return [...byAgency.values()].sort((a,b)=>a.agency.localeCompare(b.agency,'fr'));
+}
+export function budgetTrackingTotals(rows:NRTrackingRow[],budget:NRBudget,distribution:NRDistribution|null){
+ if(!usesAutomaticNRDistribution(budget.year))return trackingTotals(rows,budget.unitAllocated,budget.unitDistributed??null);
+ const current=distribution?.year===budget.year?distribution:null;
+ const totals=trackingTotals(rows,budget.unitAllocated,current?.totalUlm??null);
+ return {...totals,distributed:current?.totalUlm??null,remaining:current?remainingNR(totals.allocated,current.totalUlm):null,distributionDifference:null};
 }
 export function remainingNR(allocated:number|null,distributed:number|null):number|null{
  return allocated===null?null:allocated-(distributed??0);

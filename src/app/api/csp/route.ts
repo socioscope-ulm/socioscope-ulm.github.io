@@ -19,7 +19,7 @@ import {manualNRImport,validateManualNR,manualNRReasons} from '../../../lib/csp-
 import {calculateNRReport} from '../../../lib/csp-nr-report';
 import {applyNRScopes,type NRScopeOverride} from '../../../lib/nr-allocation';
 import {snapshot} from '../../../lib/agents';
-import {aggregateNRHeadcounts,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,validNRYear,validateNRBudget} from '../../../lib/nr-budget';
+import {aggregateNRHeadcounts,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,summarizeNRDistribution,usesAutomaticNRDistribution,validNRYear,validateNRBudget} from '../../../lib/nr-budget';
 import type {CspEvent} from '../../../lib/csp';
 function fail(message:string,status=400):never{throw Object.assign(Error(message),{status});}
 const parse=(row:any)=>{let detail:any={};try{detail=JSON.parse(row.detail||'{}');}catch{}return {...row,detail,rawDetail:detail,rawDetailText:row.detail};};
@@ -76,10 +76,12 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
   if(!rows.length)fail('La photographie de référence ne contient aucun agent.',409);
   return Response.json({headcounts:{asOf:historical?base.date:today,sourceDate:base.date,sourceLabel:source.label,...aggregateNRHeadcounts(rows,decisions,historical?base.date:undefined)}},{headers:{'Cache-Control':'no-store'}});
  }
- if(p.get('nrReport')==='1'){
+ if(p.get('nrReport')==='1'||p.get('nrBudget')==='distributed'){
   await agentAuth(request,true);
   const year=Number(p.get('year'));
-  if(!Number.isInteger(year)||year<2020||year>2100)fail('Année de bilan NR invalide.');
+  if(!validNRYear(year))fail('Année de bilan NR invalide.');
+  const distributionOnly=p.get('nrBudget')==='distributed';
+  if(distributionOnly&&!usesAutomaticNRDistribution(year))fail('Le suivi des NR distribués est manuel avant 2026.');
   const docs=(await imports()).filter(row=>row.status==='validated').map(row=>({
    id:row.id,name:row.name,date:row.date,status:row.status,
    documentType:row.detail.documentType==='cr'?'cr':'rd',
@@ -95,7 +97,8 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
    }catch{/* Une saisie historique illisible ne bloque pas le bilan. */}
   }
   const overrides=(await resources().db.prepare("SELECT id,agent,note,created FROM agent_decisions WHERE kind='nr_allocation' ORDER BY created,id").all<any>()).results.flatMap(row=>{try{const entry=JSON.parse(row.note||'{}');return typeof entry.rowId==='string'&&entry.agentId===row.agent&&['ulm','outside_ulm','to_clarify'].includes(entry.scope)?[entry as NRScopeOverride]:[];}catch{return [];}});
-  return Response.json(applyNRScopes(calculateNRReport(docs,year),overrides),{headers:{'Cache-Control':'no-store'}});
+  const report=applyNRScopes(calculateNRReport(docs,year),overrides);
+  return Response.json(distributionOnly?{distribution:summarizeNRDistribution(report)}:report,{headers:{'Cache-Control':'no-store'}});
  }
 
  if(p.get('manual')==='1'){

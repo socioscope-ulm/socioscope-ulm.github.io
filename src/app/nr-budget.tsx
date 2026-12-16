@@ -2,7 +2,7 @@
 import {useEffect,useMemo,useState} from 'react';
 import {Calculator,ChevronRight,RefreshCw,Save,Plus,Trash2} from 'lucide-react';
 import {loadAgentCatalog} from '../lib/agent-catalog';
-import {NR_WEIGHTINGS,nrAgencyKey,remainingNR,theoreticalNR,trackingTotals,validateNRBudget,validateNRHeadcounts,validNRRate,type NRBudget,type NRTrackingRow,type NRWeighting} from '../lib/nr-budget';
+import {NR_WEIGHTINGS,budgetTrackingRows,budgetTrackingTotals,usesAutomaticNRDistribution,validateNRDistribution,type NRDistribution,nrAgencyKey,remainingNR,theoreticalNR,trackingTotals,validateNRBudget,validateNRHeadcounts,validNRRate,type NRBudget,type NRTrackingRow,type NRWeighting} from '../lib/nr-budget';
 
 const fmt=(n:number|null)=>n===null?'—':new Intl.NumberFormat('fr-FR',{maximumFractionDigits:2}).format(n);
 const fmtTheory=(n:number|null)=>n===null?'—':new Intl.NumberFormat('fr-FR',{minimumFractionDigits:2,maximumFractionDigits:2}).format(n);
@@ -16,7 +16,7 @@ async function request(path:string,options?:RequestInit){
  return body;
 }
 
-export default function NRBudgetPanel(){
+export default function NRBudgetPanel({revision=0,reportRevision=0}:{revision?:number;reportRevision?:number}={}){
  const currentYear=new Date().getFullYear();
  const [opened,setOpened]=useState(false);
  const [year,setYear]=useState(currentYear);
@@ -30,6 +30,13 @@ export default function NRBudgetPanel(){
  const [agencyDraft,setAgencyDraft]=useState('');
  const [agencyCatalog,setAgencyCatalog]=useState<string[]|null>(null);
  const historical=year<currentYear;
+ const automatic=usesAutomaticNRDistribution(year);
+ const [distribution,setDistribution]=useState<NRDistribution|null>(null);
+ const [distributionLoading,setDistributionLoading]=useState(false);
+ const [distributionError,setDistributionError]=useState('');
+ const [distributionRevision,setDistributionRevision]=useState(0);
+ const currentDistribution=distribution?.year===year?distribution:null;
+ const loadedYear=budget?.year;
  const dirty=!!budget&&JSON.stringify(budget)!==JSON.stringify(saved);
  useEffect(()=>{
   if(!opened)return;
@@ -43,6 +50,17 @@ export default function NRBudgetPanel(){
   }).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
   return ()=>controller.abort();
  },[opened,year,retry]);
+ useEffect(()=>{
+  if(!opened||!automatic||loadedYear!==year){setDistribution(null);setDistributionLoading(false);setDistributionError('');return;}
+  const controller=new AbortController();
+  setDistribution(null);setDistributionLoading(true);setDistributionError('');
+  request('/api/csp?nrBudget=distributed&year='+year,{signal:controller.signal}).then(body=>{
+   if(controller.signal.aborted)return;
+   if(!validateNRDistribution(body?.distribution)||body.distribution.year!==year)throw Error('Le bilan des NR distribués n’est pas disponible pour cette année.');
+   setDistribution(body.distribution);
+  }).catch(e=>{if(!controller.signal.aborted)setDistributionError(e.message);}).finally(()=>{if(!controller.signal.aborted)setDistributionLoading(false);});
+  return ()=>controller.abort();
+ },[opened,automatic,year,loadedYear,revision,reportRevision,distributionRevision]);
  const update=(values:Partial<NRBudget>)=>{setBudget(b=>b?{...b,...values}:b);setNotice('');};
  const editTracking=(agency:string,field:'allocated'|'distributed',value:number|null)=>{
   setBudget(b=>{
@@ -74,14 +92,11 @@ export default function NRBudgetPanel(){
    setSaved(stored);setBudget(stored);setNotice('Suivi '+year+' enregistré.');
   }catch(e){setError((e as Error).message);}finally{setWorking(null);}
  };
- const tracking=useMemo(()=>{
-  const byAgency=new Map<string,NRTrackingRow>((budget?.tracking||[]).map(r=>[r.agency,r]));
-  const keys=new Set([...byAgency.keys()].map(nrAgencyKey));
-  for(const {agency} of budget?.headcounts?.agencies||[])if(!keys.has(nrAgencyKey(agency))){byAgency.set(agency,{agency,allocated:null,distributed:null});keys.add(nrAgencyKey(agency));}
-  return [...byAgency.values()].sort((a,b)=>a.agency.localeCompare(b.agency,'fr'));
- },[budget]);
+ const tracking=useMemo(()=>budget?budgetTrackingRows(budget,currentDistribution):[],[budget,currentDistribution]);
  const headcounts=budget?.headcounts;
  const photoAgencyKeys=new Set((headcounts?.agencies||[]).map(r=>nrAgencyKey(r.agency)));
+ const reportAgencyKeys=new Set((currentDistribution?.agencies||[]).map(r=>nrAgencyKey(r.agency)));
+ const listedBySource=(agency:string)=>photoAgencyKeys.has(nrAgencyKey(agency))||reportAgencyKeys.has(nrAgencyKey(agency));
  const trackingAgencyKeys=new Set(tracking.map(r=>nrAgencyKey(r.agency)));
  const newAgency=agencyDraft.trim();
  const canAddAgency=!!newAgency&&newAgency.length<=180&&!trackingAgencyKeys.has(nrAgencyKey(newAgency))&&tracking.length<500;
@@ -97,23 +112,23 @@ export default function NRBudgetPanel(){
   setAgencyDraft('');
  };
  const removeAgency=(row:NRTrackingRow)=>{
-  if(!budget||busy||photoAgencyKeys.has(nrAgencyKey(row.agency)))return;
+  if(!budget||busy||listedBySource(row.agency)||automatic&&!currentDistribution)return;
   if((row.allocated!==null||row.distributed!==null)&&!window.confirm('Supprimer le suivi de '+row.agency+' pour '+year+' ? Les valeurs saisies seront retirées.'))return;
   update({tracking:budget.tracking.filter(r=>r.agency!==row.agency)});
  };
  const totalHeadcount=headcounts?.agencies.reduce((s,r)=>s+r.effectif,0)??0;
- const totals=trackingTotals(tracking,budget?.unitAllocated??null,budget?.unitDistributed??null);
+ const totals=budget?budgetTrackingTotals(tracking,budget,currentDistribution):trackingTotals([],null);
  const invalid=!!budget&&!validateNRBudget(budget);
  const busy=loading||!!working;
  const selectYear=(next:number)=>{
   if(next===year)return;
   if(dirty&&!window.confirm('Changer d’année sans enregistrer les modifications en cours ?'))return;
-  if(next!==year){setBudget(null);setSaved(null);setAgencyDraft('');setYear(next);}
+  if(next!==year){setBudget(null);setSaved(null);setDistribution(null);setDistributionError('');setAgencyDraft('');setYear(next);}
  };
  const years=Array.from({length:currentYear+2-2020},(_,i)=>currentYear+1-i);
  const inputStyle={width:'100%',minWidth:94,maxWidth:145};
  const nrInput=(label:string,value:number|null,onChange:(v:number|null)=>void,placeholder='')=><input aria-label={label} type="number" min={0} max={1000000} step={1} placeholder={placeholder} value={value??''} disabled={busy} style={inputStyle} onChange={e=>onChange(numeric(e.target.value))}/>;
- return <details className="document-folder" aria-label="Calcul et suivi des NR" onToggle={e=>{if(e.currentTarget.open)setOpened(true);}}>
+ return <details className="document-folder" aria-label="Calcul et suivi des NR" onToggle={e=>{if(e.target===e.currentTarget&&e.currentTarget.open){setOpened(true);setDistributionRevision(v=>v+1);}}}>
   <summary><ChevronRight size={16} className="folder-chevron"/><Calculator size={20}/><strong>Calcul et suivi des NR</strong><span className="badge">Enveloppes par agence</span></summary>
   <div className="document-folder-content">
    <div style={{display:'flex',flexWrap:'wrap',alignItems:'end',gap:12,marginBottom:14}}>
@@ -149,14 +164,20 @@ export default function NRBudgetPanel(){
      <button className="btn" type="button" disabled={busy||!canAddAgency} onClick={addAgency}><Plus size={15}/>Ajouter</button>
     </div>
     <p className="filter-note">Chaque année possède ses propres saisies, y compris les années précédentes. Les agences peuvent être ajoutées manuellement sans calcul préalable des effectifs.</p>
-    <p className="filter-note">Saisir pour chaque agence le nombre de NR effectivement alloués (enveloppe), puis le cumul des NR déjà distribués. Le solde est calculé automatiquement. Une distribution non renseignée vaut 0 dans le décompte ; une enveloppe non renseignée laisse le solde vide.</p>
-    <div className="table-scroll"><table><thead><tr><th>Agence</th><th>NR alloués (saisie)</th><th>NR distribués (saisie)</th><th>NR restants</th><th>Action</th></tr></thead><tbody>
-     {tracking.map(r=>{const left=remainingNR(r.allocated,r.distributed);return <tr key={r.agency}><td>{r.agency}{!photoAgencyKeys.has(nrAgencyKey(r.agency))&&<small>Agence saisie manuellement</small>}</td><td>{nrInput('NR alloués – '+r.agency,r.allocated,v=>editTracking(r.agency,'allocated',v))}</td><td>{nrInput('NR distribués – '+r.agency,r.distributed,v=>editTracking(r.agency,'distributed',v))}</td><td style={saldo(left)}>{fmt(left)}{left!==null&&left<0&&<small>Dépassement</small>}</td><td>{!photoAgencyKeys.has(nrAgencyKey(r.agency))&&<button type="button" className="btn" aria-label={'Retirer '+r.agency} disabled={busy} onClick={()=>removeAgency(r)}><Trash2 size={15}/></button>}</td></tr>;})}
-     <tr><th>Ensemble ULM</th><th>{nrInput('Enveloppe totale ULM (facultative)',budget.unitAllocated,v=>update({unitAllocated:v}),totals.allocated===null?'Facultatif':String(totals.allocated))}<small>{budget.unitAllocated===null?(totals.allocated===null?'Total incomplet':'Total des agences : '+fmt(totals.allocated)):'Enveloppe ULM saisie'}</small></th><th>{nrInput('Total NR distribués ULM (facultatif)',budget.unitDistributed??null,v=>update({unitDistributed:v}),String(totals.sumDistributed))}<small>{budget.unitDistributed==null?'Somme des agences : '+fmt(totals.sumDistributed):'Total ULM saisi'}</small></th><th style={saldo(totals.remaining)}>{fmt(totals.remaining)}{totals.remaining!==null&&totals.remaining<0&&<small>Dépassement</small>}</th><td></td></tr>
+    <p className="filter-note">{automatic?'Saisir les enveloppes effectivement allouées. À partir de 2026, les NR distribués sont récupérés automatiquement dans « NR attribués » pour l’année sélectionnée, selon l’agence attributaire et les règles de comptabilisation du bilan ULM. Les anciennes saisies manuelles de distribution ne sont pas additionnées.':'Saisir pour chaque agence le nombre de NR effectivement alloués (enveloppe), puis le cumul des NR déjà distribués. Le solde est calculé automatiquement. Une distribution non renseignée vaut 0 dans le décompte ; une enveloppe non renseignée laisse le solde vide.'}</p>
+    {automatic&&<div style={{marginBottom:12}}>
+     <button className="btn" type="button" disabled={busy||distributionLoading} onClick={()=>setDistributionRevision(v=>v+1)}><RefreshCw size={15}/>{distributionLoading?'Actualisation du bilan…':'Actualiser les NR distribués'}</button>
+     {distributionLoading&&<p role="status">Récupération du bilan {year}…</p>}
+     {distributionError&&<p role="alert" className="notice">{distributionError} Les NR distribués et les soldes restent non renseignés jusqu’à récupération du bilan.</p>}
+     {currentDistribution&&(currentDistribution.totalOutside>0||currentDistribution.totalToClarify>0||currentDistribution.toVerify>0)&&<p className="filter-note">{fmt(currentDistribution.totalOutside)} NR hors ULM, {fmt(currentDistribution.totalToClarify)} NR à affectation à clarifier et {fmt(currentDistribution.toVerify)} situation(s) dont le gain est à vérifier ne sont pas ajoutés au décompte ULM.</p>}
+    </div>}
+    <div className="table-scroll"><table><thead><tr><th>Agence</th><th>NR alloués (saisie)</th><th>{automatic?'NR distribués (bilan)':'NR distribués (saisie)'}</th><th>NR restants</th><th>Action</th></tr></thead><tbody>
+     {tracking.map(r=>{const left=automatic&&r.distributed===null?null:remainingNR(r.allocated,r.distributed);return <tr key={r.agency}><td>{r.agency}{!listedBySource(r.agency)&&<small>Agence saisie manuellement</small>}</td><td>{nrInput('NR alloués – '+r.agency,r.allocated,v=>editTracking(r.agency,'allocated',v))}</td><td>{automatic?<strong>{fmt(r.distributed)}</strong>:nrInput('NR distribués – '+r.agency,r.distributed,v=>editTracking(r.agency,'distributed',v))}</td><td style={saldo(left)}>{fmt(left)}{left!==null&&left<0&&<small>Dépassement</small>}</td><td>{!listedBySource(r.agency)&&<button type="button" className="btn" aria-label={'Retirer '+r.agency} disabled={busy||automatic&&!currentDistribution} onClick={()=>removeAgency(r)}><Trash2 size={15}/></button>}</td></tr>;})}
+     <tr><th>Ensemble ULM</th><th>{nrInput('Enveloppe totale ULM (facultative)',budget.unitAllocated,v=>update({unitAllocated:v}),totals.allocated===null?'Facultatif':String(totals.allocated))}<small>{budget.unitAllocated===null?(totals.allocated===null?'Total incomplet':'Total des agences : '+fmt(totals.allocated)):'Enveloppe ULM saisie'}</small></th><th>{automatic?<>{fmt(totals.distributed)}<small>Total ULM du bilan</small></>:<>{nrInput('Total NR distribués ULM (facultatif)',budget.unitDistributed??null,v=>update({unitDistributed:v}),String(totals.sumDistributed))}<small>{budget.unitDistributed==null?'Somme des agences : '+fmt(totals.sumDistributed):'Total ULM saisi'}</small></>}</th><th style={saldo(totals.remaining)}>{fmt(totals.remaining)}{totals.remaining!==null&&totals.remaining<0&&<small>Dépassement</small>}</th><td></td></tr>
     </tbody></table></div>
-    <p className="filter-note">Somme des enveloppes d’agence saisies : {fmt(totals.sumAllocated)} NR.{totals.unallocated!==null?' Écart avec l’enveloppe ULM : '+fmt(totals.unallocated)+' NR.':' Sans enveloppe ULM spécifique, le total alloué est la somme des enveloppes des agences une fois toutes renseignées.'} {totals.distributionDifference!==null?' Écart entre le total ULM distribué et la somme des agences : '+fmt(totals.distributionDifference)+' NR.':' Les NR distribués ULM sont la somme des agences sauf saisie d’un total ULM.'}</p>
+    <p className="filter-note">Somme des enveloppes d’agence saisies : {fmt(totals.sumAllocated)} NR.{totals.unallocated!==null?' Écart avec l’enveloppe ULM : '+fmt(totals.unallocated)+' NR.':' Sans enveloppe ULM spécifique, le total alloué est la somme des enveloppes des agences une fois toutes renseignées.'} {!automatic&&(totals.distributionDifference!==null?' Écart entre le total ULM distribué et la somme des agences : '+fmt(totals.distributionDifference)+' NR.':' Les NR distribués ULM sont la somme des agences sauf saisie d’un total ULM.')}</p>
     <div style={{marginTop:12}}><button type="button" className="btn primary" disabled={busy||invalid||!dirty} onClick={()=>void save()}><Save size={15}/>{working==='save'?'Enregistrement…':'Enregistrer le suivi '+year}</button>{notice&&<p className="filter-note" role="status">{notice}</p>}{error&&<p className="filter-note" role="alert">{error}</p>}</div>
-    <p className="filter-note">Ce suivi manuel ne modifie ni le bilan des décisions CSP, ni les avancements enregistrés, ni les fiches individuelles.</p>
+    <p className="filter-note">Ce suivi ne modifie ni le bilan des décisions CSP, ni les avancements enregistrés, ni les fiches individuelles.</p>
    </>}
   </div>
  </details>;
