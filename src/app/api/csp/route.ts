@@ -19,7 +19,7 @@ import {manualNRImport,validateManualNR,manualNRReasons} from '../../../lib/csp-
 import {calculateNRReport} from '../../../lib/csp-nr-report';
 import {applyNRScopes,type NRScopeOverride} from '../../../lib/nr-allocation';
 import {snapshot} from '../../../lib/agents';
-import {aggregateNRHeadcounts,cleanNRBudget,emptyNRBudget,validNRYear,validateNRBudget} from '../../../lib/nr-budget';
+import {aggregateNRHeadcounts,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,validNRYear,validateNRBudget} from '../../../lib/nr-budget';
 import type {CspEvent} from '../../../lib/csp';
 function fail(message:string,status=400):never{throw Object.assign(Error(message),{status});}
 const parse=(row:any)=>{let detail:any={};try{detail=JSON.parse(row.detail||'{}');}catch{}return {...row,detail,rawDetail:detail,rawDetailText:row.detail};};
@@ -57,18 +57,24 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
   const saved=await resources().bucket.get('nr-budgets/'+year+'.json');
   const budget=saved?await saved.json<unknown>():emptyNRBudget(year);
   if(!validateNRBudget(budget)||budget.year!==year)fail('Suivi NR enregistré illisible. Ne pas écraser les données.',500);
-  return Response.json({budget},{headers:{'Cache-Control':'no-store'}});
+  return Response.json({budget:cleanNRBudget(budget)},{headers:{'Cache-Control':'no-store'}});
  }
  if(p.get('nrBudget')==='headcounts'){
   await agentAuth(request,true);
-  const asOf=parisToday();
-  const {data,decisions}=await agentData(true,undefined,asOf);
-  const base=latestAnnual(data,asOf);
-  const source=data.sources.find(s=>s.id===CSP_SOURCE&&s.date===asOf)||base;
+  const today=parisToday();
+  const year=p.has('year')?Number(p.get('year')):Number(today.slice(0,4));
+  if(!validNRYear(year))fail('Année de calcul NR invalide.');
+  const historical=year<Number(today.slice(0,4));
+  const referenceDate=nrBudgetReferenceDate(today,year);
+  // For a closed year, use its published photograph, not today's projection.
+  const {data,decisions}=await agentData(true,undefined,referenceDate,!historical);
+  const base=latestAnnual(data,referenceDate);
+  if(historical&&(!base||!base.date.startsWith(year+'-')))fail('Aucune photographie d’effectifs validée en '+year+'. Le suivi manuel reste possible.',404);
+  const source=historical?base:data.sources.find(s=>s.id===CSP_SOURCE&&s.date===referenceDate)||base;
   if(!source||!base)fail('Aucune photographie actuelle validée pour le calcul.',404);
   const rows=snapshot(data,source.id);
-  if(!rows.length)fail('La photographie actuelle ne contient aucun agent.',409);
-  return Response.json({headcounts:{asOf,sourceDate:base.date,sourceLabel:source.label,...aggregateNRHeadcounts(rows,decisions)}},{headers:{'Cache-Control':'no-store'}});
+  if(!rows.length)fail('La photographie de référence ne contient aucun agent.',409);
+  return Response.json({headcounts:{asOf:historical?base.date:today,sourceDate:base.date,sourceLabel:source.label,...aggregateNRHeadcounts(rows,decisions,historical?base.date:undefined)}},{headers:{'Cache-Control':'no-store'}});
  }
  if(p.get('nrReport')==='1'){
   await agentAuth(request,true);
