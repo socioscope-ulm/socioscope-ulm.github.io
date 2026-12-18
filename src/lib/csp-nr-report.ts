@@ -378,7 +378,7 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
    !!v.scopeOrigin&&!/\b(?:ULM|UNITE LOGISTIQUE MAINTENANCE)\b/.test(normalized(v.scopeOrigin)));
   const related=[...new Set([...group.slice(1),...links].map(s=>s.doc.id+':'+s.event.id))].filter(key=>key!==id);
   if(external||covered.size>0)mutationReviews.set(id,[
-   ...(external?['Mutation interunités : unité attributaire à confirmer']:[]),
+   ...(external?['Mutation interunités : classement AI par défaut, sauf attribution explicite par une unité cédante']:[]),
    ...(covered.size>0?[covered.size+' NR déjà comptabilisé(s) dans un autre mouvement ; seuls les NR restants sont repris']:[])
   ].join(' — '));
   rows.push({id,agentId:e.agentId!,name:e.name,effective:e.effective,agency:agencyOf(e),kind:e.kind,motif:labels.mutation,
@@ -423,14 +423,16 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
     hasNR(s.event.nrBefore)&&hasNR(s.event.nrAfter)&&s.event.nrBefore===row.beforeNR&&
     s.event.nrAfter===row.afterNR;
   });
-  const proofs=[...evidence(own),...related.flatMap(evidence)];
+  // Mutation awards belong to the AI envelope unless the documents expressly
+  // identify another attributing unit. An arrival alone is not that proof.
+  const proofs=[...evidence(own),...related.flatMap(evidence)].filter(p=>row.kind!=='mutation'||p.pot==='cedantes');
   const pots=[...new Set(proofs.map(p=>p.pot))];
   if(pots.length===1){row.pot=pots[0];row.potEvidence=proofs[0].proof;}
   else if(pots.length>1){row.pot='to_clarify';row.potEvidence='Motifs spécifiques concurrents : '+[...new Set(proofs.map(p=>p.proof))].join(' / ');}
  }
  for(const row of rows){
   const review=mutationReviews.get(row.id);
-  if(review&&row.pot!=='cedantes'){row.pot='to_clarify';row.potEvidence=[review,row.potEvidence].filter(Boolean).join(' — ');}
+  if(review)row.potEvidence=[review,row.potEvidence].filter(Boolean).join(' — ');
  }
  rows.sort((a,b)=>a.effective.localeCompare(b.effective)||a.agency.localeCompare(b.agency,'fr')||a.name.localeCompare(b.name,'fr'));
  const counted=rows.filter(r=>r.nr!==null);

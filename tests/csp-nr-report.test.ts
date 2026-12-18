@@ -388,10 +388,10 @@ test('mutation constante, non validée ou gain non confirmé : aucun NR',()=>{
  const r=calculateNRReport([doc([e,{...e,id:'2',nrAfter:115,mutationSalaryConfirmed:false},{...e,id:'3',nrAfter:120,approved:false}])],2026);
  assert.equal(r.total,0);assert.equal(r.rows.length,0);
 });
-test('mutation interunités positive confirmée : unité attributaire à clarifier, pas AI',()=>{
+test('mutation interunités positive confirmée : AI par défaut sans preuve d’unité attributaire',()=>{
  const e=event({kind:'mutation',gfBefore:6,gfAfter:7,nrBefore:95,nrAfter:110,mutationSalaryConfirmed:true,newAgent:true,scopeOrigin:'AUTRE UNITE'});
  const r=calculateNRReport([doc([e])],2026);
- assert.equal(r.total,3);assert.equal(r.rows[0].pot,'to_clarify');
+ assert.equal(r.total,3);assert.equal(r.rows[0].pot,'ordinary');
 });
 test('mutation avec NR déjà attribués à une autre décision : pas de doublon',()=>{
  const a=event({id:'award',recordedBefore:{gf:7,nr:125},recordedAfter:{gf:7,nr:130}});
@@ -400,9 +400,17 @@ test('mutation avec NR déjà attribués à une autre décision : pas de doublon
  const r=calculateNRReport([doc([a,e])],2026);
  assert.equal(r.total,1);assert.equal(r.rows.length,1);assert.equal(r.rows[0].id,'csp-1:award');
 });
-test('mutation partiellement couverte : seuls les NR restants sont à clarifier',()=>{
+test('mutation partiellement couverte : seuls les NR restants entrent dans AI',()=>{
  const a=event({id:'award',recordedBefore:{gf:5,nr:75},recordedAfter:{gf:5,nr:80}});
  const e=event({id:'mutation',kind:'mutation',gfBefore:5,gfAfter:6,nrBefore:75,nrAfter:90,mutationSalaryConfirmed:true});
  const r=calculateNRReport([doc([a,e])],2026);
- assert.equal(r.total,3);assert.equal(r.rows.find(x=>x.kind==='mutation')?.nr,2);assert.equal(r.rows.find(x=>x.kind==='mutation')?.pot,'to_clarify');
+ assert.equal(r.total,3);assert.equal(r.rows.find(x=>x.kind==='mutation')?.nr,2);assert.equal(r.rows.find(x=>x.kind==='mutation')?.pot,'ordinary');
+});
+
+test('mutation : une mention spécifique ne crée pas de pot distinct ; seule l’attribution explicite par une autre unité prime',()=>{
+ const e=event({kind:'mutation',gfBefore:8,gfAfter:8,nrBefore:150,nrAfter:155,mutationSalaryConfirmed:true,movementReason:'Égalité professionnelle'});
+ const ai=calculateNRReport([doc([e])],2026);
+ assert.equal(ai.rows[0].pot,'ordinary');assert.equal(ai.total,1);
+ const cedee=calculateNRReport([doc([{...e,observations:'NR attribué par ancienne unité'}])],2026);
+ assert.equal(cedee.rows[0].pot,'cedantes');assert.equal(cedee.total,1);
 });
