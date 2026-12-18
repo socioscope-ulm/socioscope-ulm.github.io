@@ -16,8 +16,8 @@ import {agentAuth,agentData,cspIdentityData,agentError} from '../../../lib/agent
 import {resources} from '../../../lib/store';
 import {cspKinds,cspKey,cspNonRetained,cspResolvedEvent,validateCspEvent,deduplicateCsp,validDate,latestAnnual,parisToday,projectCsp,CSP_SOURCE} from '../../../lib/csp';
 import {manualNRImport,validateManualNR,manualNRReasons} from '../../../lib/csp-manual-nr';
-import {calculateNRReport} from '../../../lib/csp-nr-report';
-import {applyNRScopes,type NRScopeOverride} from '../../../lib/nr-allocation';
+import {calculateNRReport,isNRWithoutAgency} from '../../../lib/csp-nr-report';
+import {applyNRScopes,validNRPotCounts,scopeForPots,type NRScopeOverride} from '../../../lib/nr-allocation';
 import {snapshot,formattedSnapshot,normalizeNNI} from '../../../lib/agents';
 import {rupSeedText} from '../../../../server/seeds';
 import type {RupData,RupRow} from '../../../lib/rup';
@@ -205,10 +205,12 @@ export async function PATCH(request:Request){try{
   for(const row of manualRows){try{const entry=JSON.parse(row.note||'{}');if(!validateManualNR(entry)||entry.agentId!==row.agent)continue;docs.push({...manualNRImport({...entry,id:row.id,created:row.created,actor:String(entry.actor||'administrateur')}),manual:true} as any);}catch{}}
   const source=calculateNRReport(docs,year).rows.find(r=>r.id===b.rowId&&r.agentId===b.agentId&&r.nr!==null&&r.nr>0);
   if(!source)fail('Mouvement introuvable dans le bilan validé. Actualiser.',409);
-  const scope=b.scope as 'ulm'|'outside_ulm'|'to_clarify';
-  if(scope==='ulm'&&(!b.agency.trim()||['AGENCE NON RENSEIGNÉE','NON RENSEIGNÉE','SANS AGENCE'].includes(b.agency.trim().toUpperCase())))fail('Indiquer une agence fiable pour imputer ces NR à l’ULM.');
-  const {db}=resources();const id='nr-allocation:'+encodeURIComponent(source.id);const existing=await db.prepare("SELECT id FROM agent_decisions WHERE id=? AND kind='nr_allocation'").bind(id).first<any>();
-  const note=JSON.stringify({rowId:source.id,agentId:source.agentId,scope,agency:scope==='ulm'?b.agency.trim():'',relatedAgency:b.relatedAgency.trim(),reason:b.reason.trim(),updatedAt:new Date().toISOString(),updatedBy:String(request.headers.get('oai-authenticated-user-email')||'administrateur').slice(0,200)});
+  const hasPots=b.potCounts!==undefined;
+  if(hasPots&&(!validNRPotCounts(b.potCounts,source.nr!)||b.expectedNr!==source.nr))fail('La répartition doit correspondre exactement aux NR de cette décision. Actualiser le bilan.',409);
+  const scope=hasPots?scopeForPots(b.potCounts):b.scope as 'ulm'|'outside_ulm'|'to_clarify';
+  if((hasPots?b.potCounts.ordinary>0:scope==='ulm')&&isNRWithoutAgency({agency:b.agency,nr:1}))fail('Indiquer une agence fiable pour imputer ces NR AI à l’ULM.');
+  const {db}=resources();const id='nr-allocation:'+encodeURIComponent(source.id);
+  const note=JSON.stringify({rowId:source.id,agentId:source.agentId,scope,...(hasPots?{potCounts:b.potCounts}:{}),agency:scope==='ulm'?b.agency.trim():'',relatedAgency:b.relatedAgency.trim(),reason:b.reason.trim(),updatedAt:new Date().toISOString(),updatedBy:String(request.headers.get('oai-authenticated-user-email')||'administrateur').slice(0,200)});
   await db.prepare("INSERT INTO agent_decisions (id,agent,kind,target,source,note,created) VALUES (?,?,'nr_allocation',NULL,'bilan-nr',?,?) ON CONFLICT(id) DO UPDATE SET note=excluded.note,created=excluded.created WHERE agent_decisions.kind='nr_allocation' AND agent_decisions.agent=excluded.agent").bind(id,source.agentId,note,new Date().toISOString()).run();
   return Response.json({ok:true,scope});
  }
