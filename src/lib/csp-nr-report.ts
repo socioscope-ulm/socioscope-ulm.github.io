@@ -14,7 +14,7 @@ export type NRReportRow = {
  id:string;agentId:string;name:string;effective:string;agency:string;
  kind:string;motif:string;beforeNR:number|null;afterNR:number|null;
  beforeGF:number|null;afterGF:number|null;nr:number|null;source:'csp'|'manual';
- pot?:'ordinary'|'parcours_mandates';potEvidence?:string;
+ pot?:NRAutomaticPot;potEvidence?:string;
  documentId:string;document:string;meetingDate:string;supportingDocument?:string;reconciledRowIds?:string[];justification:'écart NR'|'nombre de NR déclaré'|'à vérifier';
 };
 const labels:Record<string,string>={avancement:'Avancement au choix',reclassement:'Reclassement',nomination:'Nomination',mesure:'Mesure salariale',posthume:'Avancement à titre posthume'};
@@ -31,10 +31,32 @@ export function isNRAgreementText(value:unknown):boolean{
   !/\b(?:HORS|SAUF|EXCLU[ST]?|NON|SANS) (?:L |DE L |DE |DU |DES )?(?:ACCORDS? )?MOYENS? BENEVOLES?\b/.test(n);
  return parcours||benevoles;
 }
-// Keep the historical API key so old and new clients remain compatible.
-// It now denotes the shared pot for both agreements.
+// Keep historical keys for existing stored reports and clients.
 export const NR_AGREEMENTS_LABEL='Accords Parcours mandatés et Moyens bénévoles';
-export const nrPotLabel=(row:Pick<NRReportRow,'pot'>)=>row.pot==='parcours_mandates'?NR_AGREEMENTS_LABEL:'Hors '+NR_AGREEMENTS_LABEL.toLocaleLowerCase('fr-FR');
+export const NR_POT_LABELS={ordinary:'AI (avancements individuels)',ega_pro:'Égalité professionnelle (Éga pro)',posthume:'À titre posthume',parcours_mandates:'Détachés syndicaux et sociaux — '+NR_AGREEMENTS_LABEL,salary_rebalance:'Rééquilibrage salarial',cedantes:'Unités cédantes',to_clarify:'À clarifier'} as const;
+export type NRPot=keyof typeof NR_POT_LABELS;
+export type NRAutomaticPot=NRPot;
+export const NR_SPECIAL_POTS=['ega_pro','posthume','parcours_mandates','salary_rebalance'] as const;
+export const nrPotLabel=(row:Pick<NRReportRow,'pot'>)=>NR_POT_LABELS[row.pot||'ordinary'];
+const cleanMotif=(value:unknown)=>typeof value==='string'?normalized(value).replace(/[^A-Z0-9 ]+/g,' ').replace(/\s+/g,' ').trim():'';
+// Reject explicitly negated categories. A generic salary measure or a union
+// membership alone does not establish a specific NR contingent.
+function explicitMotif(value:unknown,pattern:string):boolean{
+ const n=cleanMotif(value);
+ return new RegExp('\\b(?:'+pattern+')\\b').test(n)&&!new RegExp('\\b(?:HORS|SAUF|SANS|NON|EXCLU[ST]?) (?:L |DE L |DE |DU |DES )?(?:(?:ACCORDS?|MESURES?|NRS?) )?(?:'+pattern+')\\b').test(n);
+}
+export function isNRSalaryRebalanceText(value:unknown):boolean{
+ return explicitMotif(value,'(?:REEQUILIBRAGE|RECALAGE|RATTRAPAGE|REAJUSTEMENT) (?:DE |DES |DU )?(?:NRS? |INDICE )?(?:SALARIAL(?:E|ES|AUX)?|SMIC)|(?:REVALORISATION|AUGMENTATION|REMISE A NIVEAU|MISE AU NIVEAU) (?:DU |AU |DE L |DE )?SMIC|SMIC');
+}
+export function classifyNRText(value:unknown):NRAutomaticPot[]{
+ const pots:NRAutomaticPot[]=[];
+ if(isNRAgreementText(value)||explicitMotif(value,'(?:DETACHE[ES]* (?:SOCIAUX|SOCIAL(?:E|ES)?|SYNDICAUX|SYNDICAL(?:E|ES)?|SOCIAUX ET SYNDICAUX)|DETACHEMENTS? (?:SOCIAUX|SOCIAL|SYNDICAUX|SYNDICAL))'))pots.push('parcours_mandates');
+ if(explicitMotif(value,'EGA ?PRO|EGALITE PRO(?:FESSIONNELLE)?'))pots.push('ega_pro');
+ if(explicitMotif(value,'(?:A TITRE )?POSTHUME[S]?'))pots.push('posthume');
+ if(isNRSalaryRebalanceText(value))pots.push('salary_rebalance');
+ if(explicitMotif(value,'(?:NRS? |AVANCEMENTS? )(?:ATTRIBUE[ES]*|OCTROYE[ES]*|ACCORDE[ES]*) PAR (?:L |LA |SON |LEUR )?(?:ANCIENNE UNITE|UNITE CEDANTE)'))pots.push('cedantes');
+ return pots;
+}
 const agencyOf=(e:NRReportEvent)=>String(e.recordedBefore?.agency||e.recordedAfter?.agency||e.agency||'').trim()||'Agence non renseignée';
 
 /** Repère les NR déjà attribués qui ne peuvent pas être ventilés par agence. */
@@ -319,11 +341,12 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
  }
  const evidence=(s:typeof sourceRecords[number])=>{
   const e=s.event;
-  const annotation=[e.movementReason,e.observations,e.bordereauTitle,...(s.doc.manual?[e.note]:[])].find(isNRAgreementText);
-  return annotation?annotation+' — '+s.doc.name:undefined;
+  return [e.movementReason,e.observations,e.bordereauTitle,...(s.doc.manual?[e.note]:[])].flatMap(annotation=>
+   classifyNRText(annotation).map(pot=>({pot,proof:annotation+' — '+s.doc.name})));
  };
  for(const row of rows){
-  row.pot='ordinary';
+  row.pot=row.kind==='posthume'?'posthume':'ordinary';
+  if(row.pot==='posthume'){row.potEvidence='Décision à titre posthume';continue;}
   const own=sourcesById.get(row.id);
   if(!own)continue;
   const exactLinks=new Set([...(row.reconciledRowIds||[]),odjRowForRd.get(row.id)].filter(Boolean));
@@ -341,8 +364,10 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
     hasNR(s.event.nrBefore)&&hasNR(s.event.nrAfter)&&s.event.nrBefore===row.beforeNR&&
     s.event.nrAfter===row.afterNR;
   });
-  const proof=evidence(own)||related.map(evidence).find(Boolean);
-  if(proof){row.pot='parcours_mandates';row.potEvidence=proof;}
+  const proofs=[...evidence(own),...related.flatMap(evidence)];
+  const pots=[...new Set(proofs.map(p=>p.pot))];
+  if(pots.length===1){row.pot=pots[0];row.potEvidence=proofs[0].proof;}
+  else if(pots.length>1){row.pot='to_clarify';row.potEvidence='Motifs spécifiques concurrents : '+[...new Set(proofs.map(p=>p.proof))].join(' / ');}
  }
  rows.sort((a,b)=>a.effective.localeCompare(b.effective)||a.agency.localeCompare(b.agency,'fr')||a.name.localeCompare(b.name,'fr'));
  const counted=rows.filter(r=>r.nr!==null);
