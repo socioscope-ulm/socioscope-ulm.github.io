@@ -54,3 +54,37 @@ test('Le classement manuel du RD rapproché reste appliqué à l’ODJ conservé
  assert.equal(applyNRScopes(base,[earlier]).totalOutside,1);
  assert.equal(applyNRScopes(base,[earlier,{rowId:'odj-doc:odj',agentId:'AAA111',scope:'ulm',agency:'AMT EST',reason:'Attribution ULM rectifiée'}]).totalUlm,1);
 });
+
+test('AI, quatre mesures spécifiques et unités cédantes sont exclusifs et conservent le total',()=>{
+ const e=(id:string,kind:string,annotation:string,nr=1)=>({...event(id,'FA00'+id,'AMT EST'),kind,movementReason:annotation,recordedAfter:{gf:18,nr:350+nr*5,agency:'AMT EST'}});
+ const base=calculateNRReport([{...doc,events:[e('1','avancement','Avancement au choix'),e('2','avancement','Mesure Éga-pro'),e('3','posthume','',4),e('4','reclassement','Accord Parcours des Mandatés',2),e('5','avancement','Accord Moyens bénévoles'),e('6','mesure','Rééquilibrage salarial'),e('7','avancement','Attribution unité cédante'),e('8','avancement','Hors accord Éga pro'),e('9','mesure','Mesure salariale générale')]}],2026);
+ const c=base.rows.find(r=>r.agentId==='FA007')!;
+ const report=applyNRScopes(base,[{rowId:c.id,agentId:c.agentId,scope:'outside_ulm',reason:'Attribution par unité cédante'}]);
+ assert.deepEqual(report.potTotals,{ordinary:3,ega_pro:1,posthume:4,parcours_mandates:3,salary_rebalance:1,cedantes:1,to_clarify:0});
+ assert.equal(report.totalAI,3);assert.equal(report.totalSpecific,9);assert.equal(report.totalUlm,12);assert.equal(report.totalRecorded,13);
+ assert.equal(Object.values(report.potTotals).reduce((a,b)=>a+b,0),base.total);
+});
+test('une ancienne saisie hors ULM pour recalage SMIC est reclassée mais les véritables unités cédantes restent exclues',()=>{
+ const base=calculateNRReport([{...doc,manual:true,events:[event('a','FA0011','AMT NORD-OUEST'),event('b','FB0022','DIRECTION')]}],2026);
+ const override=(agentId:string,reason:string)=>({agentId,rowId:base.rows.find(r=>r.agentId===agentId)!.id,scope:'outside_ulm' as const,reason,relatedAgency:'AMT NORD-OUEST'});
+ const report=applyNRScopes(base,[override('FA0011','RECALAGE DE NR SUITE A AUGMENTATION DU SMIC'),override('FB0022','NR octroyé par l’ancienne unité')]);
+ assert.equal(report.totalSpecific,1);assert.equal(report.totalOutside,1);assert.equal(report.totalAI,0);assert.equal(report.totalRecorded,2);
+ const row=report.rows.find(r=>r.agentId==='FA0011')!;assert.equal(row.potCounts.salary_rebalance,1);assert.equal(row.accountingAgency,'AMT NORD-OUEST');
+});
+test('répartition manuelle partielle prioritaire, pas de double comptage, rejet des nombres obsolètes et des agences inconnues',()=>{
+ const base=calculateNRReport([{...doc,events:[{...event('a','FA0011','AMT EST'),kind:'posthume',recordedAfter:{gf:18,nr:365,agency:'AMT EST'}}]}],2026);
+ const {id,agentId}=base.rows[0];const potCounts={ordinary:1,ega_pro:1,posthume:0,parcours_mandates:0,salary_rebalance:0,cedantes:1,to_clarify:0};
+ const entry={rowId:id,agentId,scope:'ulm' as const,agency:'AMT EST',reason:'Répartition confirmée par direction',potCounts};
+ const report=applyNRScopes(base,[entry]);assert.equal(report.totalAI,1);assert.equal(report.totalSpecific,1);assert.equal(report.totalOutside,1);assert.equal(report.totalRecorded,3);assert.equal(report.rows[0].automaticPotCounts.posthume,3);
+ let stale=applyNRScopes(base,[{...entry,potCounts:{...potCounts,ordinary:2}}]);assert.equal(stale.totalToClarify,3);assert.equal(stale.rows[0].allocationNeedsReview,true);assert.equal(stale.totalAI,0);
+ stale=applyNRScopes({...base,rows:[{...base.rows[0],agency:'Agence non renseignée'}]},[{...entry,agency:''}]);assert.equal(stale.totalAI,0);assert.equal(stale.totalToClarify,1);
+});
+test('des indications spécifiques concurrentes restent à clarifier, jamais comptées deux fois',()=>{
+ const base=calculateNRReport([{...doc,events:[{...event('a','FA0011','AMT EST'),movementReason:'Éga pro',observations:'Rééquilibrage salarial'}]}],2026);
+ const report=applyNRScopes(base,[]);assert.equal(report.totalToClarify,1);assert.equal(report.totalAI,0);assert.equal(report.totalSpecific,0);
+});
+
+test('la provenance unité cédante n’est automatique que si l’attribution est explicite',()=>{
+ const base=calculateNRReport([{...doc,events:[{...event('a','FA0011','AMT EST'),observations:'NR octroyé par l’ancienne unité'},{...event('b','FB0022','AMT EST'),observations:'Mutation depuis unité cédante'}]}],2026);
+ const report=applyNRScopes(base,[]);assert.equal(report.totalAI,1);assert.equal(report.totalOutside,1);assert.equal(report.totalRecorded,2);
+});
