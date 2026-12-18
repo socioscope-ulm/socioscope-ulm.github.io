@@ -88,24 +88,24 @@ export function nrAgencyKey(value:string):string{
  * accounting report is authoritative from 2026 onward. */
 export const NR_AUTOMATIC_START_YEAR=2026;
 export const usesAutomaticNRDistribution=(year:number)=>year>=NR_AUTOMATIC_START_YEAR;
-export type NRDistribution={year:number;agencies:{agency:string;distributed:number}[];totalUlm:number;totalOutside:number;totalToClarify:number;toVerify:number};
-/** Use the exact same accounted rows and total ULM as the annual NR report.
- * Agency labels are normalized only when matching equivalent spellings. */
+export type NRDistribution={year:number;agencies:{agency:string;distributed:number}[];totalUlm:number;totalOutside:number;totalToClarify:number;toVerify:number;totalSpecific?:number};
+/** The agency envelopes concern AI only, not the specific contingents.
+ * The legacy totalUlm field is retained for compatibility and contains AI here. */
 export function summarizeNRDistribution(report:NRAccountingSummary&{year:number;toVerify:number}):NRDistribution{
  const agencies=new Map<string,{agency:string;distributed:number}>();
  for(const row of report.rows){
-  if(row.allocationScope!=='ulm')continue;
+  if(!row.potCounts.ordinary)continue;
   const agency=isNRWithoutAgency({agency:row.accountingAgency,nr:1})?NR_UNKNOWN_AGENCY:row.accountingAgency.trim();
   const key=nrAgencyKey(agency),entry=agencies.get(key)||{agency,distributed:0};
-  if(row.nr!==null)entry.distributed+=row.nr;
+  entry.distributed+=row.potCounts.ordinary;
   agencies.set(key,entry);
  }
- return {year:report.year,agencies:[...agencies.values()].sort((a,b)=>a.agency.localeCompare(b.agency,'fr')),totalUlm:report.totalUlm,totalOutside:report.totalOutside,totalToClarify:report.totalToClarify,toVerify:report.toVerify};
+ return {year:report.year,agencies:[...agencies.values()].sort((a,b)=>a.agency.localeCompare(b.agency,'fr')),totalUlm:report.totalAI,totalOutside:report.totalOutside,totalToClarify:report.totalToClarify,toVerify:report.toVerify,totalSpecific:report.totalSpecific};
 }
 export function validateNRDistribution(value:unknown):value is NRDistribution{
  const d=value as NRDistribution;
  return !!d&&typeof d==='object'&&validNRYear(d.year)&&usesAutomaticNRDistribution(d.year)&&
-  [d.totalUlm,d.totalOutside,d.totalToClarify,d.toVerify].every(validNRCount)&&
+  [d.totalUlm,d.totalOutside,d.totalToClarify,d.toVerify].every(validNRCount)&&(d.totalSpecific===undefined||validNRCount(d.totalSpecific))&&
   Array.isArray(d.agencies)&&d.agencies.every(r=>!!r&&validAgency(r.agency)&&validNRCount(r.distributed))&&
   new Set(d.agencies.map(r=>nrAgencyKey(r.agency))).size===d.agencies.length&&
   d.agencies.reduce((sum,r)=>sum+r.distributed,0)===d.totalUlm;
