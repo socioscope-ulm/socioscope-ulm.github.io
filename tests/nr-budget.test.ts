@@ -161,3 +161,10 @@ test('independent selected NR years retain separate drafts and share data only f
  assert.throws(()=>updateNRBudgetYearState(states,trackingYear,s=>({...s,budget:beforeTheory})),/Année du suivi NR incohérente/);
  assert.equal(nrBudgetYearDirty(emptyNRBudgetYearState()),false);
 });
+
+test('le suivi d’enveloppe ne décompte que les AI, y compris une ventilation partielle',()=>{
+ const base=calculateNRReport([{id:'csp-fictif',name:'CSP fictive',date:'2026-03-01',status:'validated',events:[event('1','Agence A',125),{...event('2','Agence A',130),kind:'posthume'},{...event('3','Agence B',130),observations:'Éga pro'}]}],2026);
+ const r=base.rows.find(r=>r.agentId==='FICTIF-3')!;
+ const accounted=applyNRScopes(base,[{rowId:r.id,agentId:r.agentId,scope:'ulm',agency:'Agence B',reason:'Ventilation confirmée',potCounts:{ordinary:1,ega_pro:1,posthume:0,parcours_mandates:0,salary_rebalance:0,cedantes:0,to_clarify:0}}]);
+ const d=summarizeNRDistribution(accounted);assert.equal(d.totalUlm,2);assert.equal(d.totalSpecific,3);assert.deepEqual(d.agencies,[{agency:'Agence A',distributed:1},{agency:'Agence B',distributed:1}]);assert.equal(accounted.totalRecorded,5);assert.ok(validateNRDistribution(d));
+});
