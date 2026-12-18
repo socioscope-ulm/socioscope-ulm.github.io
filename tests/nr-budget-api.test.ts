@@ -8,7 +8,7 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  const objects=new Map<string,string>();
  const event={id:'one',name:'AGENT FICTIF',agentId:'FA0011',kind:'avancement',effective:'2026-01-01',selected:true,approved:true,recordedBefore:{gf:8,nr:120,agency:'Agence A'},recordedAfter:{gf:8,nr:125,agency:'Agence A'}};
  const documents=[{id:'csp-fictif-1',name:'Document fictif',date:'2026-03-01',status:'validated',created:'2026-03-01T10:00:00Z',detail:JSON.stringify({kind:'csp',documentType:'rd',events:[event]})}];
- const calls:any[]=[];
+ const calls:any[]=[];const allocations:any[]=[];
  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Paris',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
  const currentYear=Number(today.slice(0,4));
  const currentRupDate=currentYear+'-11-30',recentIndividualDate=today>=currentRupDate?currentYear+'-09-30':today;
@@ -24,7 +24,7 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  ]};
  const rupImports=[{id:'rup-import-fictif',name:'RUP fictif importé',date:'2024-12-31',status:'validated',count:3,detail:JSON.stringify({kind:'rup'})},{id:'rup-current-fictif',name:'RUP fictif de novembre',date:currentRupDate,status:'validated',count:2,detail:JSON.stringify({kind:'rup'})}];
  const rupObjects=new Map([['agents/rup-import-fictif/records.json',JSON.stringify([{nni:'ZA0004',agence:'Agence C'},{nni:'ZA0004',agence:'Agence C'},{nni:'ZA0005',agence:'Agence B'}])],['agents/rup-current-fictif/records.json',JSON.stringify([{nni:'ZA0006',agence:'Agence B'},{nni:'ZA0007',agence:'Agence B'}])]]);
- (globalThis as any).__nrBudgetFixture={objects,documents,calls,today,recentIndividualDate,archive,rupImports,rupObjects};
+ (globalThis as any).__nrBudgetFixture={objects,documents,calls,today,recentIndividualDate,archive,rupImports,rupObjects,allocations};
  const bundle=await build({entryPoints:[new URL('../src/app/api/csp/route.ts',import.meta.url).pathname],bundle:true,write:false,platform:'node',format:'esm',plugins:[{name:'nr-budget-fixture',setup(build){
   build.onResolve({filter:/\/(store|agents-store)(\.ts)?$/},a=>({path:a.path.split('/').at(-1)!.replace('.ts',''),namespace:'nr-fixture'}));
   build.onResolve({filter:/\/seeds(\.ts)?$/},()=>({path:'seeds',namespace:'nr-seed-fixture'}));
@@ -58,7 +58,7 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
     {id:'fict-old',agentId:'Z00007',nni:'Z00007',name:'AGENT FICTIF C',source:'old-2022',agency:'Agence A',gf:7,nr:110,row:1}
    ],events:[],issues:[],updated:''}};}
   `:`
-   export function resources(){const objects=globalThis.__nrBudgetFixture.objects;return {db:{prepare(query){return {bind(){return this;},async all(){const fixture=globalThis.__nrBudgetFixture;return {results:query.includes('rup_source_exclusions')?[{source_id:'rup-excluded'}]:query.includes('WHERE date >=')?fixture.rupImports:query.includes('agent_imports')?fixture.documents:[]};}};}},bucket:{
+   export function resources(){const objects=globalThis.__nrBudgetFixture.objects;return {db:{prepare(query){return {args:[],bind(...args){this.args=args;return this;},async run(){const f=globalThis.__nrBudgetFixture;if(query.includes('INSERT INTO agent_decisions')){const [id,agent,note,created]=this.args;f.allocations=f.allocations.filter(r=>r.id!==id);f.allocations.push({id,agent,note,created});}return {meta:{changes:1}};},async all(){const fixture=globalThis.__nrBudgetFixture;return {results:query.includes('rup_source_exclusions')?[{source_id:'rup-excluded'}]:query.includes('WHERE date >=')?fixture.rupImports:query.includes('agent_imports')?fixture.documents:query.includes("kind='nr_allocation'")?fixture.allocations:[]};}};}},bucket:{
     async get(key){return objects.has(key)?{json:async()=>JSON.parse(objects.get(key))}:globalThis.__nrBudgetFixture.rupObjects.has(key)?{json:async()=>JSON.parse(globalThis.__nrBudgetFixture.rupObjects.get(key))}:null;},
     async put(key,value){objects.set(key,value);}
    }};}
@@ -81,6 +81,15 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  assert.deepEqual(distribution.agencies,[{agency:'Agence A',distributed:1}]);
  documents[0].detail=JSON.stringify({kind:'csp',documentType:'rd',events:[{...event,recordedAfter:{...event.recordedAfter,nr:130}}]});
  assert.equal((await (await get('nrBudget=distributed&year=2026')).json()).distribution.totalUlm,2);
+ const split={action:'set-nr-allocation',rowId:'csp-fictif-1:one',agentId:'FA0011',year:2026,scope:'ulm',agency:'Agence A',relatedAgency:'',reason:'Ventilation direction confirmée',expectedNr:2,potCounts:{ordinary:1,ega_pro:1,posthume:0,parcours_mandates:0,salary_rebalance:0,cedantes:0,to_clarify:0}};
+ const assign=(body:any,role='admin')=>route.PATCH(new Request('https://fixture.test/api/csp',{method:'PATCH',headers:{'Content-Type':'application/json','oai-authenticated-user-id':'fixture','x-socioscope-role':role},body:JSON.stringify(body)}));
+ assert.equal((await assign(split,'viewer')).status,403);
+ assert.equal((await assign({...split,expectedNr:1})).status,409);
+ assert.equal((await assign({...split,potCounts:{...split.potCounts,ega_pro:2}})).status,409);
+ assert.equal((await assign({...split,agency:''})).status,400);
+ assert.equal((await assign(split)).status,200);
+ const assigned=await (await get('nrReport=1&year=2026')).json();assert.equal(assigned.totalAI,1);assert.equal(assigned.totalSpecific,1);assert.equal(assigned.totalRecorded,2);assert.equal(assigned.rows[0].allocationConfirmed,true);
+ assert.equal((await (await get('nrBudget=distributed&year=2026')).json()).distribution.totalUlm,1);
 
  assert.equal((await get('nrBudget=1&year=abc')).status,400);
  assert.deepEqual((await (await get('nrBudget=1&year=2027')).json()).budget,emptyNRBudget(2027));
