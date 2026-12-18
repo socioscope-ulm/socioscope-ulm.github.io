@@ -5,6 +5,7 @@ import {loadAgentCatalog} from '../lib/agent-catalog';
 import {isNRWithoutAgency,NR_POT_LABELS,NR_SPECIAL_POTS,type NRPot} from '../lib/csp-nr-report';
 import {NR_POTS,emptyNRPots,ulmNRCount,specificNRCount,validNRPotCounts,scopeForPots,type NRPotCounts,type AccountedNRRow,type NRAccountingSummary} from '../lib/nr-allocation';
 import NRBudgetPanel from './nr-budget';
+import {compareNRDisplayRows} from '../lib/nr-report-display';
 type Report=NRAccountingSummary&{year:number;totalCsp:number;totalManual:number;total:number;toVerify:number;agents:number};
 type DetailFilter='all'|'specific'|'unchecked'|NRPot;
 const fmt=(v:number)=>new Intl.NumberFormat('fr-FR').format(v);
@@ -54,7 +55,7 @@ function CspNRAttributedReport({onChanged,externalRevision=0}:{onChanged:()=>voi
  const agencies=useMemo(()=>[...new Set(report?.rows.map(agencyOf)||[])].sort((a,b)=>a.localeCompare(b,'fr')),[report]);
  const allocationAgencies=useMemo(()=>[...new Set([...(catalogAgencies||[]),...(report?.rows.flatMap(r=>[r.agency,r.accountingAgency,r.relatedAgency])||[])].map(v=>v.trim()).filter(v=>!isNRWithoutAgency({agency:v,nr:1})))].sort((a,b)=>a.localeCompare(b,'fr')),[catalogAgencies,report]);
  const agencyOptions=(selected:string)=><>{selected&&!allocationAgencies.includes(selected)&&<option value={selected}>{selected}</option>}{allocationAgencies.map(v=><option key={v} value={v}>{v}</option>)}</>;
- const rows=useMemo(()=>report?.rows.filter(r=>(!agency||agencyOf(r)===agency)&&(!kind||r.kind===kind))||[],[report,agency,kind]);
+ const rows=useMemo(()=>report?.rows.filter(r=>(!agency||agencyOf(r)===agency)&&(!kind||r.kind===kind)).sort(compareNRDisplayRows)||[],[report,agency,kind]);
  const detailRows=rows.filter(r=>(detailFilter==='all'||count(r,detailFilter)>0)&&(!search||searchKey(r.name+' '+r.agentId).includes(searchKey(search))));
  const ai=sumPot(rows,'ordinary'),specific=sumPot(rows,'specific'),external=sumPot(rows,'cedantes'),unresolved=sumPot(rows,'to_clarify'),unchecked=sumPot(rows,'unchecked');
  const total=ai+specific,agents=new Set(rows.filter(r=>ulmNRCount(r.potCounts)>0).map(r=>r.agentId||r.name)).size;
