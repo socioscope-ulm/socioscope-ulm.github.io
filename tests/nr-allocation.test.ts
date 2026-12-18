@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {calculateNRReport,type NRReportEvent,type NRReportDocument} from '../src/lib/csp-nr-report.ts';
 import {applyNRScopes} from '../src/lib/nr-allocation.ts';
+import {compareNRDisplayRows} from '../src/lib/nr-report-display.ts';
 
 const event=(id:string,agentId:string,agency='') : NRReportEvent => ({
  id,name:'PERSONNE FICTIVE '+id,agentId,kind:'avancement',effective:'2026-01-01',
@@ -87,4 +88,16 @@ test('des indications spécifiques concurrentes restent à clarifier, jamais com
 test('la provenance unité cédante n’est automatique que si l’attribution est explicite',()=>{
  const base=calculateNRReport([{...doc,events:[{...event('a','FA0011','AMT EST'),observations:'NR octroyé par l’ancienne unité'},{...event('b','FB0022','AMT EST'),observations:'Mutation depuis unité cédante'}]}],2026);
  const report=applyNRScopes(base,[]);assert.equal(report.totalAI,1);assert.equal(report.totalOutside,1);assert.equal(report.totalRecorded,2);
+});
+
+
+test('la visualisation des NR est alphabétique, indépendamment de la date, de l’agence et du pot, avant pagination',()=>{
+ const row=(id:string,name:string,agency:string,pot:string,effective:string,agentId=id)=>({id,name,agency,pot,effective,agentId,meetingDate:'2026-03-01'});
+ const source=[row('z','ZEBRE ALAIN','ALN','ordinary','2026-01-01'),row('a','ÉVRARD CÉLINE','AMT EST','ordinary','2026-03-01'),row('b','BERNARD JEAN','DIRECTION','cedantes','2026-01-01'),row('e2','ÉVRARD CÉLINE','AMT EST','ordinary','2026-06-01','a'),row('c','ABADIE LUC','AMT EST','parcours_mandates','2026-09-01'),row('d','DURAND ANNE','ALN','ordinary','2026-01-01')];
+ const sorted=[...source].sort(compareNRDisplayRows);
+ assert.deepEqual(sorted.map(r=>r.id),['c','b','d','a','e2','z']);
+ assert.deepEqual(sorted.filter(r=>r.pot==='ordinary').map(r=>r.id),['d','a','e2','z']);
+ assert.deepEqual(sorted.filter(r=>r.agency==='AMT EST').map(r=>r.id),['c','a','e2']);
+ assert.deepEqual(sorted.slice(0,3).map(r=>r.id),['c','b','d']);
+ assert.deepEqual(source.map(r=>r.id),['z','a','b','e2','c','d']);
 });
