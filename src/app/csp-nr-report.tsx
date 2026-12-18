@@ -71,7 +71,7 @@ function CspNRAttributedReport({onChanged,externalRevision=0}:{onChanged:()=>voi
    <div style={{display:'flex',flexWrap:'wrap',alignItems:'end',gap:12,margin:'14px 0'}}>
     <label>Année<select disabled={saving} value={year} onChange={e=>{setYear(Number(e.target.value));setAgency('');setKind('');setEditing(null);setSaveNotice('');}}>{years.map(y=><option value={y} key={y}>{y}</option>)}</select></label>
     <label>Agence<select value={agency} onChange={e=>setAgency(e.target.value)}><option value="">Toute l’ULM</option>{agencies.map(a=><option value={a} key={a}>{a}</option>)}</select></label>
-    <label>Motif<select value={kind} onChange={e=>setKind(e.target.value)}><option value="">Tous</option><option value="avancement">Avancement au choix</option><option value="reclassement">Reclassement</option><option value="nomination">Nomination</option><option value="mesure">Mesure salariale</option><option value="posthume">Avancement à titre posthume</option></select></label>
+    <label>Motif<select value={kind} onChange={e=>setKind(e.target.value)}><option value="">Tous</option><option value="avancement">Avancement au choix</option><option value="reclassement">Reclassement</option><option value="nomination">Nomination</option><option value="mutation">Mutation d’office</option><option value="mesure">Mesure salariale</option><option value="posthume">Avancement à titre posthume</option></select></label>
     <button className="btn" disabled={busy||saving} onClick={()=>{setEditing(null);setRevision(v=>v+1);onChanged();}}><RefreshCw size={15}/>Actualiser</button>
     <button className="btn" disabled={!report||!rows.length} onClick={()=>csv(rows,year)}><Download size={15}/>Exporter CSV</button>
    </div>

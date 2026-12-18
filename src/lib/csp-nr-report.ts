@@ -6,6 +6,7 @@ export type NRReportEvent = {
   movementReason?:string; observations?:string; bordereauTitle?:string; note?:string;
   agency?:string; job?:string; team?:string; reference?:string; gfDelta?:number;
   gfBefore?:number; gfAfter?:number; nrBefore?:number; nrAfter?:number; nrSteps?:number;
+  mutationSalaryConfirmed?:boolean; newAgent?:boolean; provisionalArrival?:boolean; scopeOrigin?:string;
   recordedBefore?:{gf?:number;nr?:number;agency?:string};
   recordedAfter?:{gf?:number;nr?:number;agency?:string;nrProvisional?:boolean};
 };
@@ -17,7 +18,7 @@ export type NRReportRow = {
  pot?:NRAutomaticPot;potEvidence?:string;
  documentId:string;document:string;meetingDate:string;supportingDocument?:string;reconciledRowIds?:string[];justification:'écart NR'|'nombre de NR déclaré'|'à vérifier';
 };
-const labels:Record<string,string>={avancement:'Avancement au choix',reclassement:'Reclassement',nomination:'Nomination',mesure:'Mesure salariale',posthume:'Avancement à titre posthume'};
+const labels:Record<string,string>={avancement:'Avancement au choix',reclassement:'Reclassement',nomination:'Nomination',mesure:'Mesure salariale',posthume:'Avancement à titre posthume',mutation:'Mutation d’office'};
 const hasNR=(x:unknown):x is number=>typeof x==='number'&&Number.isInteger(x)&&x>=0&&x<=1000&&x%5===0;
 const hasGF=(x:unknown):x is number=>typeof x==='number'&&Number.isInteger(x)&&x>=0&&x<=30;
 const normalized=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
@@ -256,7 +257,7 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
   if(doc.status!=='validated')continue;
   for(const e of doc.events||[]){
    if(alreadyReportedOdj.has(doc.id+':'+e.id)||alreadyReportedRd.has(doc.id+':'+e.id)||gfRepositionWithoutNewNr.has(doc.id+':'+e.id))continue;
-   if(e.selected!==true||e.approved!==true||e.candidacy||e.nonRetained||e.nonRetainedByRD||e.acknowledgedByDocument||e.acknowledgedByRD||!Object.hasOwn(labels,e.kind)||!/^\d{4}-\d{2}-\d{2}$/.test(e.effective)||Number(e.effective.slice(0,4))!==year)continue;
+   if(e.selected!==true||e.approved!==true||e.candidacy||e.nonRetained||e.nonRetainedByRD||e.acknowledgedByDocument||e.acknowledgedByRD||e.kind==='mutation'||!Object.hasOwn(labels,e.kind)||!/^\d{4}-\d{2}-\d{2}$/.test(e.effective)||Number(e.effective.slice(0,4))!==year)continue;
    let beforeNR:number|null=hasNR(e.recordedBefore?.nr)?e.recordedBefore.nr:hasNR(e.nrBefore)?e.nrBefore:null;
    const directInterval=directIntervalForOdj.has(doc.id+':'+e.id);
    if(directInterval)beforeNR=e.nrBefore!;
@@ -326,6 +327,64 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
    (e.recordedAfter?.gf===undefined||e.recordedAfter.gf===c.afterGF)&&(e.recordedAfter?.nr===undefined||e.recordedAfter.nr===c.afterNR));
   if(new Set(matches.map(c=>JSON.stringify([c.beforeGF,c.afterGF,c.beforeNR,c.afterNR]))).size===1)rows.splice(i,1);
  }
+ // A mutation is not automatically an award: only a validated, explicitly
+ // confirmed documentary salary increase can create an accounting row.
+ // Use the printed interval, not a possibly already projected recorded state.
+ // Keep this calculation independent of career validation and projection.
+ const mutationReviews=new Map<string,string>();
+ const mutationGroups=new Map<string,{doc:NRReportDocument;event:NRReportEvent}[]>();
+ const mutationKey=(e:NRReportEvent)=>JSON.stringify([e.agentId,e.effective,e.gfBefore,e.gfAfter,e.nrBefore,e.nrAfter]);
+ for(const doc of documents.filter(d=>d.status==='validated'&&!d.manual))for(const e of doc.events||[]){
+  if(!approved(e)||e.kind!=='mutation'||e.mutationSalaryConfirmed!==true||!e.agentId||
+     !/^\d{4}-\d{2}-\d{2}$/.test(e.effective)||Number(e.effective.slice(0,4))!==year||
+     !hasGF(e.gfBefore)||!hasGF(e.gfAfter)||!hasNR(e.nrBefore)||!hasNR(e.nrAfter)||e.nrAfter<=e.nrBefore)continue;
+  const key=mutationKey(e),group=mutationGroups.get(key)||[];
+  group.push({doc,event:e});mutationGroups.set(key,group);
+ }
+ // Prefer the confirmed piece whose stored transition also matches the
+ // document; otherwise prefer its RD, then a stable document identifier.
+ const mutationProofScore=(s:{doc:NRReportDocument;event:NRReportEvent})=>{
+  const e=s.event;
+  return 2*Number(e.recordedBefore?.nr===e.nrBefore&&e.recordedAfter?.nr===e.nrAfter&&
+   e.recordedBefore?.gf===e.gfBefore&&e.recordedAfter?.gf===e.gfAfter)+Number(s.doc.documentType==='rd');
+ };
+ const mutationSources=[...mutationGroups.values()].map(group=>group.sort((a,b)=>
+  mutationProofScore(b)-mutationProofScore(a)||a.doc.id.localeCompare(b.doc.id)||a.event.id.localeCompare(b.event.id)))
+  .sort((a,b)=>a[0].event.effective.localeCompare(b[0].event.effective)||a[0].doc.date.localeCompare(b[0].doc.date)||
+   a[0].event.nrBefore!-b[0].event.nrBefore!||a[0].doc.id.localeCompare(b[0].doc.id));
+ for(const group of mutationSources){
+  const {doc,event:e}=group[0],id=doc.id+':'+e.id;
+  const beforeNR=e.nrBefore!,afterNR=e.nrAfter!,beforeGF=e.gfBefore!,afterGF=e.gfAfter!;
+  // A mutation may merely reproduce a salary award already counted elsewhere.
+  // Match an overlap only at the same effective date/meeting, or if the
+  // validated prior state explicitly shows that the interval was attained.
+  const covered=new Set<number>();
+  for(const other of rows){
+   if(other.agentId!==e.agentId||other.nr===null||other.nr<=0||
+      other.beforeNR===null||other.afterNR===null||other.effective>e.effective||
+      (other.effective!==e.effective&&other.meetingDate!==doc.date&&
+       !(hasNR(e.recordedBefore?.nr)&&e.recordedBefore.nr>=other.afterNR&&other.afterNR<=afterNR)))continue;
+   for(let nr=Math.max(beforeNR,other.beforeNR);nr<Math.min(afterNR,other.afterNR);nr+=5)covered.add(nr);
+  }
+  const nr=(afterNR-beforeNR)/5-covered.size;
+  if(nr<=0)continue;
+  const groupIds=new Set(group.map(s=>s.doc.id+':'+s.event.id));
+  const links=documents.filter(d=>d.status==='validated'&&!d.manual).flatMap(d=>(d.events||[]).filter(v=>{
+   const link=v.acknowledgedByDocument||v.acknowledgedByRD;
+   return v.kind==='mutation'&&v.agentId===e.agentId&&v.effective===e.effective&&v.selected===true&&v.approved===true&&
+    !v.candidacy&&!v.nonRetained&&!v.nonRetainedByRD&&!!link?.id&&!!link.eventId&&groupIds.has(link.id+':'+link.eventId);
+  }).map(v=>({doc:d,event:v})));
+  const external=[...group,...links].some(({event:v})=>v.newAgent||v.provisionalArrival||
+   !!v.scopeOrigin&&!/\b(?:ULM|UNITE LOGISTIQUE MAINTENANCE)\b/.test(normalized(v.scopeOrigin)));
+  const related=[...new Set([...group.slice(1),...links].map(s=>s.doc.id+':'+s.event.id))].filter(key=>key!==id);
+  if(external||covered.size>0)mutationReviews.set(id,[
+   ...(external?['Mutation interunités : unité attributaire à confirmer']:[]),
+   ...(covered.size>0?[covered.size+' NR déjà comptabilisé(s) dans un autre mouvement ; seuls les NR restants sont repris']:[])
+  ].join(' — '));
+  rows.push({id,agentId:e.agentId!,name:e.name,effective:e.effective,agency:agencyOf(e),kind:e.kind,motif:labels.mutation,
+   beforeNR,afterNR,beforeGF,afterGF,nr,source:'csp',documentId:doc.id,document:doc.name,meetingDate:doc.date,
+   ...(related.length?{reconciledRowIds:related,supportingDocument:group[1]?.doc.name||links[0]?.doc.name}:{}),justification:'écart NR'});
+ }
  // Classify only after accounting/deduplication. No NR is added or removed.
  // An exact acknowledgement or accounting reconciliation may transmit the
  // printed motive from one piece to the retained row, never to another award.
@@ -368,6 +427,10 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
   const pots=[...new Set(proofs.map(p=>p.pot))];
   if(pots.length===1){row.pot=pots[0];row.potEvidence=proofs[0].proof;}
   else if(pots.length>1){row.pot='to_clarify';row.potEvidence='Motifs spécifiques concurrents : '+[...new Set(proofs.map(p=>p.proof))].join(' / ');}
+ }
+ for(const row of rows){
+  const review=mutationReviews.get(row.id);
+  if(review&&row.pot!=='cedantes'){row.pot='to_clarify';row.potEvidence=[review,row.potEvidence].filter(Boolean).join(' — ');}
  }
  rows.sort((a,b)=>a.effective.localeCompare(b.effective)||a.agency.localeCompare(b.agency,'fr')||a.name.localeCompare(b.name,'fr'));
  const counted=rows.filter(r=>r.nr!==null);

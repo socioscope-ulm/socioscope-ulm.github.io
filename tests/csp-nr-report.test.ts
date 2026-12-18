@@ -374,3 +374,35 @@ test('Les deux accords sont reconnus dans les motifs, observations et titres, av
  assert.equal(both.rows.length,1);
  assert.equal(both.rows[0].pot,'parcours_mandates');
 });
+
+test('mutation interne confirmée : compte le gain du bordereau même après projection et rapproche ODJ/RD',()=>{
+ const e=event({kind:'mutation',gfBefore:8,gfAfter:9,nrBefore:145,nrAfter:160,mutationSalaryConfirmed:true,
+  recordedBefore:{gf:9,nr:160,agency:'AMT FICTIF'},recordedAfter:{gf:9,nr:160,agency:'AMT FICTIF'}});
+ const rd=event({...e,id:'rd',recordedBefore:{gf:8,nr:145,agency:'AMT FICTIF'}});
+ const r=calculateNRReport([doc([e],{documentType:'cr'}),doc([rd],{id:'rd',documentType:'rd'})],2026);
+ assert.equal(r.total,3);assert.equal(r.rows.length,1);assert.equal(r.rows[0].beforeNR,145);assert.equal(r.rows[0].afterNR,160);
+ assert.equal(r.rows[0].pot,'ordinary');assert.equal(r.rows[0].motif,'Mutation d’office');assert.deepEqual(r.rows[0].reconciledRowIds,['csp-1:1']);
+});
+test('mutation constante, non validée ou gain non confirmé : aucun NR',()=>{
+ const e=event({kind:'mutation',gfBefore:7,gfAfter:7,nrBefore:110,nrAfter:110,mutationSalaryConfirmed:true});
+ const r=calculateNRReport([doc([e,{...e,id:'2',nrAfter:115,mutationSalaryConfirmed:false},{...e,id:'3',nrAfter:120,approved:false}])],2026);
+ assert.equal(r.total,0);assert.equal(r.rows.length,0);
+});
+test('mutation interunités positive confirmée : unité attributaire à clarifier, pas AI',()=>{
+ const e=event({kind:'mutation',gfBefore:6,gfAfter:7,nrBefore:95,nrAfter:110,mutationSalaryConfirmed:true,newAgent:true,scopeOrigin:'AUTRE UNITE'});
+ const r=calculateNRReport([doc([e])],2026);
+ assert.equal(r.total,3);assert.equal(r.rows[0].pot,'to_clarify');
+});
+test('mutation avec NR déjà attribués à une autre décision : pas de doublon',()=>{
+ const a=event({id:'award',recordedBefore:{gf:7,nr:125},recordedAfter:{gf:7,nr:130}});
+ const e=event({id:'mutation',kind:'mutation',gfBefore:7,gfAfter:7,nrBefore:125,nrAfter:130,mutationSalaryConfirmed:true,
+  recordedBefore:{gf:7,nr:130},recordedAfter:{gf:7,nr:130}});
+ const r=calculateNRReport([doc([a,e])],2026);
+ assert.equal(r.total,1);assert.equal(r.rows.length,1);assert.equal(r.rows[0].id,'csp-1:award');
+});
+test('mutation partiellement couverte : seuls les NR restants sont à clarifier',()=>{
+ const a=event({id:'award',recordedBefore:{gf:5,nr:75},recordedAfter:{gf:5,nr:80}});
+ const e=event({id:'mutation',kind:'mutation',gfBefore:5,gfAfter:6,nrBefore:75,nrAfter:90,mutationSalaryConfirmed:true});
+ const r=calculateNRReport([doc([a,e])],2026);
+ assert.equal(r.total,3);assert.equal(r.rows.find(x=>x.kind==='mutation')?.nr,2);assert.equal(r.rows.find(x=>x.kind==='mutation')?.pot,'to_clarify');
+});
