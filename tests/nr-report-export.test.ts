@@ -17,7 +17,8 @@ const data=[
  row('5','DUPONT',1,{salary_rebalance:1}),row('6','DURAND',2,{cedantes:2}),
  row('7','FAVRE',1,{to_clarify:1}),row('8','GARCIA',null,{}),row('9','HERVE',0,{})
 ];
-const details=(book:XLSX.WorkBook,name:string)=>XLSX.utils.sheet_to_json<Record<string,unknown>>(book.Sheets[name],{defval:''});
+const allRows=(book:XLSX.WorkBook,name:string)=>XLSX.utils.sheet_to_json<Record<string,unknown>>(book.Sheets[name],{defval:''});
+const details=(book:XLSX.WorkBook,name:string)=>allRows(book,name).slice(0,-1);
 const share='NR attribués dans cet onglet';
 test('Excel : onglets par contingent, total exact et split manuel sans double comptage',()=>{
  const book=buildNRWorkbook(data,2026);
@@ -50,4 +51,23 @@ test('Excel : export filtré ne réintroduit pas les autres contingents ni les a
  const unchecked=buildNRWorkbook(data,2026,'unchecked');
  assert.deepEqual(unchecked.SheetNames,['Synthèse','Gains à vérifier']);
  assert.deepEqual(details(unchecked,'Gains à vérifier').map(r=>r.Agent),['GARCIA']);
+});
+
+test('Excel : chaque feuille se termine par un total exact, hors filtre, sans sommer les NR de référence',()=>{
+ const reopened=XLSX.read(XLSX.write(buildNRWorkbook(data,2026),{type:'buffer',bookType:'xlsx'}),{type:'buffer'});
+ for(const p of NR_POTS){
+  const name=NR_EXPORT_SHEETS[p],rows=allRows(reopened,name),footer=rows.at(-1)!;
+  const n=rows.length-1,total=data.reduce((sum,r)=>sum+r.potCounts[p],0);
+  assert.match(String(footer.Agent),new RegExp('^TOTAL ONGLET \\('+n+' situation'));
+  assert.equal(footer[share],total);
+  assert.equal(footer['NR collectés (mouvement entier)'],'');
+  assert.equal(reopened.Sheets[name]['!autofilter']?.ref,'A1:V'+(n+1));
+  assert.equal(reopened.Sheets[name]['L'+(n+2)].f,'SUM(L2:L'+(n+1)+')');
+ }
+ const unknown=allRows(reopened,'Gains à vérifier').at(-1)!;
+ assert.equal(unknown[share],'');
+ assert.equal(unknown.Agent,'TOTAL ONGLET (1 situation)');
+ const empty=buildNRWorkbook([],2026,'ordinary');
+ assert.equal(allRows(empty,'AI').at(-1)![share],0);
+ assert.equal(empty.Sheets.AI['!autofilter']?.ref,'A1:V1');
 });
