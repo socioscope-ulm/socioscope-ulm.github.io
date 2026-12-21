@@ -47,3 +47,10 @@ test('a partially acknowledged RD cannot complete',()=>{
  const rows=acknowledgeCspDecisions([source,pending]);
  assert.equal(cspAutomaticCompletion(rows[1],rows),false);
 });
+test('a same-meeting RD repeating only previously validated decisions completes without reapplying them',()=>{
+ const pending={...rd,id:'revision',name:'RD fictif rectificatif',status:'review',detail:{...rd.detail,events:[{...event,id:'copy'}]}};
+ const rows=acknowledgeCspDecisions([rd,pending]);
+ assert.equal(cspAutomaticCompletion(rows[1],rows),true);
+ assert.deepEqual(activeCspEvents(rows[1].detail),[]);
+ assert.equal(cspAutomaticCompletion(acknowledgeCspDecisions([{...rd,status:'disabled:validated'},rows[1]])[1],[{...rd,status:'disabled:validated'},rows[1]]),false);
+});

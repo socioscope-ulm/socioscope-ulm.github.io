@@ -104,7 +104,7 @@ function checkEarlierSalaryAward(e:CspPreview,date:string,documents:CspImport[],
  if(!current||!e.selected||e.approved||e.candidacy||cspNonRetained(e)||!e.agentId||
   !['avancement','mesure','posthume'].includes(e.kind)||!validDate(e.effective))return;
  const counterparts=documents.filter(d=>d.id!==current.id&&d.date===date&&d.status==='validated'&&
-  (d.documentType==='cr'?'cr':'rd')!==current.documentType&&!d.id.startsWith('manual-nr-'))
+  ((d.documentType==='cr'?'cr':'rd')!==current.documentType||current.documentType==='rd'&&d.documentType==='rd')&&!d.id.startsWith('manual-nr-'))
   .flatMap(d=>d.events.filter(a=>a.selected&&a.approved===true&&!a.candidacy&&!cspNonRetained(a)&&
    !a.acknowledgedByDocument&&!a.acknowledgedByRD&&a.agentId===e.agentId&&
    a.kind===e.kind&&a.effective===e.effective).map(a=>({d,a})));
@@ -117,11 +117,20 @@ function checkEarlierSalaryAward(e:CspPreview,date:string,documents:CspImport[],
   (e.nrBefore!>=a.nrAfter!||a.nrBefore!>=e.nrAfter!));
  if(distinct)return;
  const proof=counterparts[0];
- return 'Rapprochement ODJ/RD : '+(counterparts.length>1?'plusieurs décisions déjà validées correspondent':'un avancement est déjà validé')+
+ return 'Rapprochement des documents CSP : '+(counterparts.length>1?'plusieurs décisions déjà validées correspondent':'un avancement est déjà validé')+
   ' dans « '+proof.d.name+' », page '+proof.a.page+'. Le RD fait foi : vérifier les deux bordereaux et corriger la décision initiale avant tout nouveau NR. Aucun cumul automatique.';
 }
 
-export function prepareCspDocuments(data:AgentData,events:CspEvent[],prior:CspImport[],date:string,documents:CspImport[]=[],current?:{id:string;name:string;documentType:'rd'|'cr';status?:string}):CspPreview[]{
+export function prepareCspDocuments(data:AgentData,events:CspEvent[],prior:CspImport[],date:string,documents:CspImport[]=[],current?:{id:string;name:string;documentType:'rd'|'cr';status?:string;created?:string}):CspPreview[]{
+ // Recognize an already approved admission before the ODJ/RD completion
+ // check. A previous RD may legitimately have corrected the effective date.
+ if(current?.documentType==='rd'&&events.some(e=>e.kind==='admission'&&!e.approved)){
+  const rows=[...documents.filter(d=>d.id!==current.id),{...current,date,status:current.status??'review',events}]
+   .map(d=>({...d,detail:{documentType:d.documentType,perEventValidation:true,events:d.events}}));
+  const recognized=acknowledgeCspDecisions(rows).find(d=>d.id===current.id)!.detail.events;
+  const matches=new Map(recognized.filter(e=>e.kind==='admission'&&e.acknowledgedByDocument).map(e=>[e.id,e]));
+  events=events.map(e=>matches.get(e.id)||e);
+ }
  events=completeNominationAgencies(events,date,documents,current);
  events=completeRdAdmissions(data,events,date,documents,current);
  const scoped=scopeCspPreparation(data,events,prior);data=scoped.data;prior=scoped.prior;

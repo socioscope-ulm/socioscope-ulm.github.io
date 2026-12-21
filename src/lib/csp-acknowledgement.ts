@@ -8,13 +8,17 @@ import {normalName} from './agents.ts';
 import {cspExtractionIssue,cspKey,cspNRSteps,validDate} from './csp.ts';
 import type {CspEvent,CspAcknowledgement} from './csp.ts';
 
-type Document={id:string;name:string;date:string;status:string;detail:{documentType?:string;perEventValidation?:boolean;events?:CspEvent[];[key:string]:unknown};[key:string]:unknown};
+type Document={id:string;name:string;date:string;status:string;created?:string;detail:{documentType?:string;perEventValidation?:boolean;events?:CspEvent[];[key:string]:unknown};[key:string]:unknown};
 const type=(row:Document)=>row.detail.documentType==='cr'?'cr':'rd';
 const eligible=(e:CspEvent)=>e.selected&&!e.candidacy&&!cspExtractionIssue(e)&&!!e.agentId&&validDate(e.effective);
 const key=(date:string,e:CspEvent)=>JSON.stringify([date,e.agentId,cspNameKey(e.name),e.kind,e.effective]);
 const identity=(date:string,e:CspEvent)=>JSON.stringify([date,e.agentId,cspNameKey(e.name),e.kind]);
 const acknowledgement=(e:CspEvent)=>e.acknowledgedByDocument||e.acknowledgedByRD;
 const rdNameKey=(date:string,e:CspEvent)=>JSON.stringify([date,cspNameKey(e.name),e.kind]);
+// Only established spelling variants, not approximate matching of job titles.
+const admissionJob=(v:unknown)=>normalName(v).replace(/\bTRANS LOURD\b/g,'TRANSPORT LOURD').replace(/\bRESPONSABLE D ACTIVITES\b/g,'RESPONSABLE D ACTIVITE');
+const sameAdmissionField=(field:string,a:unknown,b:unknown)=>field==='job'?admissionJob(a)===admissionJob(b):normalName(a)===normalName(b);
+
 // Recognition of an ODJ by an already approved RD is display-only.
 // The original ODJ row stays untouched, including its notes and audit trail.
 function odjConfirmedByRd<T extends Document>(row:T,e:CspEvent,verified:Map<string,{row:T;event:CspEvent}[]>,rows:T[]):CspEvent|undefined{
@@ -62,7 +66,7 @@ function rdAdmissionConfirmedByOdj<T extends Document>(row:T,e:CspEvent,admissio
  for(const [field,part,key] of [['gfBefore','recordedBefore','gf'],['nrBefore','recordedBefore','nr'],['nrAfter','recordedAfter','nr']] as const)
   if(e[field]!==undefined&&e[field]!==(a[field]??a[part]?.[key]))return;
  for(const field of ['agency','job','team','m3e'] as const)
-  if(e[field]&&normalName(e[field])!==normalName(a[field]??a.recordedAfter?.[field]))return;
+  if(e[field]&&!sameAdmissionField(field,e[field],a[field]??a.recordedAfter?.[field]))return;
  const proof:CspAcknowledgement={id:source.id,eventId:a.id,name:source.name,page:a.page,documentType:'cr'};
  return {...e,agentId:a.agentId,newAgent:true,...(!e.agentId?{identityPending:a.identityPending,identityMethod:a.identityMethod,identitySource:a.identitySource,identityDate:a.identityDate}:{}),
   approved:true,approvedAt:a.approvedAt,recordedBefore:a.recordedBefore,recordedAfter:a.recordedAfter,acknowledgedByDocument:proof};
@@ -108,6 +112,84 @@ function identical(target:CspEvent,source:CspEvent){
  return true;
 }
 
+// A revised RD can repeat an admission even when it does not print an NNI.
+// Require all explicit identity, assignment, dates and salary facts to agree.
+function sameRdAdmission(e:CspEvent,a:CspEvent){
+ if(e.kind!=='admission'||a.kind!=='admission'||a.newAgent!==true||e.newAgent===false||
+  !e.agency||!e.job||!a.agency||!a.job||!Number.isInteger(e.gfAfter)||
+  e.gfAfter!==(a.gfAfter??a.recordedAfter?.gf)||e.gfDelta||a.gfDelta||e.nrSteps||a.nrSteps)return false;
+ if(e.agentId&&e.agentId!==a.agentId&&!(e.agentId.startsWith('pending-csp-')&&a.agentId?.startsWith('pending-csp-')))return false;
+ for(const field of ['agency','job','team','m3e','location','reference'] as const){
+  const original=a[field]??(field==='agency'||field==='job'||field==='team'||field==='m3e'?a.recordedAfter?.[field]:undefined);
+  if(e[field]&&!sameAdmissionField(field,e[field],original)||original&&['agency','job','team'].includes(field)&&!e[field])return false;
+ }
+ for(const field of ['gfBefore','nrBefore','nrAfter'] as const){
+  const known=field==='gfBefore'?a.gfBefore??a.recordedBefore?.gf??a.gfAfter:field==='nrBefore'?a.nrBefore??a.recordedBefore?.nr:a.nrAfter??a.recordedAfter?.nr;
+  if(e[field]!==undefined&&e[field]!==known)return false;
+ }
+ return true;
+}
+function sameRdDecision(e:CspEvent,a:CspEvent){
+ if(e.kind==='admission')return sameRdAdmission(e,a);
+ if(!e.agentId||e.agentId!==a.agentId||e.reference&&a.reference&&e.reference!==a.reference||e.scopeOrigin&&a.scopeOrigin&&normalName(e.scopeOrigin)!==normalName(a.scopeOrigin))return false;
+ if(identical(e,a))return true;
+ // A relative award repeated after a documented absolute award is the same
+ // award only when the original validated interval proves the stated count.
+ // The later calculated before/after state is NOT a second documentary award.
+ if(!['avancement','mesure','posthume'].includes(e.kind)||!Number.isInteger(e.nrSteps)||e.nrSteps!<=0||
+  (e.gfDelta??0)!==(a.gfDelta??0)||e.reference!==a.reference)return false;
+ const known=facts(a);
+ if(known.gfBefore===undefined||known.gfAfter!==known.gfBefore||known.nrBefore===undefined||known.nrAfter===undefined||
+  known.nrAfter-known.nrBefore!==e.nrSteps!*5||(a.nrSteps!==undefined&&a.nrSteps!==e.nrSteps))return false;
+ for(const field of ['gfBefore','nrBefore','gfAfter','nrAfter'] as const)
+  if(e[field]!==undefined&&e[field]!==known[field])return false;
+ for(const [field,part,key] of [['gfBefore','recordedBefore','gf'],['nrBefore','recordedBefore','nr'],['gfAfter','recordedAfter','gf'],['nrAfter','recordedAfter','nr']] as const)
+  if(a[field]!==undefined&&a[part]?.[key]!==undefined&&a[field]!==a[part]![key])return false;
+ return true;
+}
+const repeatKey=(date:string,e:CspEvent)=>JSON.stringify([date,cspNameKey(e.name),e.kind,e.effective]);
+const repeatEligible=(e:CspEvent)=>e.selected&&!e.candidacy&&!e.nonRetained&&!e.nonRetainedByRD&&!cspExtractionIssue(e)&&validDate(e.effective);
+// Independently approved historical lines are only reconciled when the
+// documents demonstrably repeat the same meeting's list, not two isolated
+// decisions on the same day. No stored approval or PDF is rewritten.
+function repeatedList(a:Document,b:Document){
+ const keys=(d:Document)=>new Set((d.detail.events||[]).filter(repeatEligible).map(e=>repeatKey(d.date,e)));
+ const left=keys(a),right=keys(b),size=Math.min(left.size,right.size);
+ return size>=2&&[...left].filter(k=>right.has(k)).length>=Math.ceil(size*0.8);
+}
+export function acknowledgeRepeatedRdDecisions<T extends Document>(rows:T[]):T[]{
+ const roots=new Map<string,{row:T;event:CspEvent}[]>();
+ const output=new Map<string,T>();
+ const listMatches=new Map<string,boolean>();
+ const sameList=(a:T,b:T)=>{const k=JSON.stringify([a.id,b.id]);let match=listMatches.get(k);if(match===undefined){match=repeatedList(a,b);listMatches.set(k,match);}return match;};
+ // Callers supply documents in recorded order. An unsaved preview comes last.
+ for(const row of [...rows].sort((a,b)=>a.date.localeCompare(b.date)||(a.created&&b.created?a.created.localeCompare(b.created):0))){
+  if(type(row)!=='rd'||!['review','validated'].includes(row.status)){output.set(row.id,row);continue;}
+  const events=row.detail.events||[];
+  const occurrences=new Map<string,number>();
+  for(const e of events)if(repeatEligible(e)){const k=repeatKey(row.date,e);occurrences.set(k,(occurrences.get(k)||0)+1);}
+  const resolved=events.map(original=>{
+   const sameRdProof=original.acknowledgedByDocument?.documentType==='rd';
+   const e=sameRdProof?clear(original):original;
+   if(acknowledgement(e)||!repeatEligible(e))return e;
+   const k=repeatKey(row.date,e),sources=roots.get(k)||[];
+   if(occurrences.get(k)!==1||sources.length!==1)return e;
+   const {row:source,event:a}=sources[0];
+   if(e.approved&&!sameList(source,row)||!sameRdDecision(e,a))return e;
+   const proof:CspAcknowledgement={id:source.id,eventId:a.id,name:source.name,page:a.page,documentType:'rd'};
+   return {...e,...(e.kind==='admission'?{agentId:a.agentId,newAgent:true,identityPending:a.identityPending,identityMethod:a.identityMethod,identitySource:a.identitySource,identityDate:a.identityDate}:{}),
+    approved:true,approvedAt:a.approvedAt,recordedBefore:a.recordedBefore,recordedAfter:a.recordedAfter,acknowledgedByDocument:proof};
+  });
+  const result={...row,detail:{...row.detail,events:resolved}};
+  output.set(row.id,result);
+  if(row.status==='validated')for(const e of resolved){
+   if(!eligible(e)||!repeatEligible(e)||acknowledgement(e)||row.detail.perEventValidation&&!e.approved)continue;
+   const k=repeatKey(row.date,e),list=roots.get(k)||[];list.push({row:result,event:e});roots.set(k,list);
+  }
+ }
+ return rows.map(row=>output.get(row.id)!);
+}
+
 // A retroactive salary award can explain the constant NR of a recovered ODJ.
 // Require the same confirmed mutation and an independently approved salary chain.
 function retroMutationMatches<T extends Document>(target: CspEvent, source: CspEvent, meetingDate: string, rows: T[], identical: (a:CspEvent,b:CspEvent)=>boolean, eligible: (e:CspEvent)=>boolean, acknowledgement: (e:CspEvent)=>unknown, nameKey: (name:string)=>string, steps: (e:CspEvent)=>number|undefined){
@@ -134,6 +216,7 @@ function retroMutationMatches<T extends Document>(target: CspEvent, source: CspE
 // Recomputed from original approvals on every read. An acknowledgement can
 // never approve another document or publish a second career movement.
 export function acknowledgeCspDecisions<T extends Document>(rows:T[]):T[]{
+ rows=acknowledgeRepeatedRdDecisions(rows);
  const admissions=new Map<string,{row:T;event:CspEvent}[]>();
  const confirmed=new Map<string,{row:T;event:CspEvent}[]>(),dates=new Map<string,Set<string>>(),verified=new Map<string,{row:T;event:CspEvent}[]>();
  for(const row of rows)if(row.status==='validated')for(const event of row.detail.events||[]){
@@ -148,6 +231,7 @@ export function acknowledgeCspDecisions<T extends Document>(rows:T[]):T[]{
   const id=identity(row.date,event),values=dates.get(id)||new Set<string>();values.add(event.effective);dates.set(id,values);
  }
  return resolveNominationOutcomes(rows.map(row=>({...row,detail:{...row.detail,events:(row.detail.events||[]).map(original=>{
+  if(type(row)==='rd'&&original.acknowledgedByDocument?.documentType==='rd')return original;
   const e=clear(original);
   const linked=odjConfirmedByRd(row,e,verified,rows)||rdAdmissionConfirmedByOdj(row,e,admissions);
   if(linked)return linked;

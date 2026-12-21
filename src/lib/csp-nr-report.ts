@@ -403,7 +403,20 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
   return [e.movementReason,e.observations,e.bordereauTitle,...(s.doc.manual?[e.note]:[])].flatMap(annotation=>
    classifyNRText(annotation).map(pot=>({pot,proof:annotation+' — '+s.doc.name})));
  };
+ // A repeated RD is documentary evidence of the original award, including
+ // when the user has already assigned its copy to a pot. Keep the row ID of
+ // the original, but let a manual allocation of the copy follow that row.
+ const repeatedRdLinks=new Map<string,string[]>();
+ for(const copy of sourceRecords){
+  const link=copy.event.acknowledgedByDocument;
+  if(copy.doc.documentType!=='rd'||link?.documentType!=='rd'||!link.id||!link.eventId)continue;
+  const rootId=link.id+':'+link.eventId,root=sourcesById.get(rootId);
+  if(!root||root.doc.documentType!=='rd'||root.doc.date!==copy.doc.date||!sameMovement(root.event,copy.event))continue;
+  const ids=repeatedRdLinks.get(rootId)||[];ids.push(copy.id);repeatedRdLinks.set(rootId,ids);
+ }
  for(const row of rows){
+  const linked=[row.id,...(row.reconciledRowIds||[])].flatMap(id=>repeatedRdLinks.get(id)||[]);
+  if(linked.length)row.reconciledRowIds=[...new Set([...(row.reconciledRowIds||[]),...linked])];
   row.pot=row.kind==='posthume'?'posthume':'ordinary';
   if(row.pot==='posthume'){row.potEvidence='Décision à titre posthume';continue;}
   const own=sourcesById.get(row.id);

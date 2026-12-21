@@ -101,3 +101,95 @@ test('a validated RD admission without NNI automatically acknowledges the matchi
  assert.equal(activeCspEvents(output[1].detail).length,0);
  assert.equal(acknowledgeCspDecisions([document('rd','rd',{...admission,approved:false}),target])[1].detail.events[0].approved,undefined);
 });
+
+test('reissued RD: the same earlier approved admission is recognized without NNI, even if the ODJ has a different date',()=>{
+ const old:CspEvent={id:'old-arrival',name:'FICTIF ALEX',kind:'admission',agentId:'pending-csp-example',identityPending:true,newAgent:true,agency:'AGENCE FICTIVE',job:'EMPLOI EXEMPLE',team:'EQUIPE FICTIVE',gfAfter:6,nrAfter:110,effective:'2026-03-08',page:1,selected:true,approved:true};
+ const next={...old,id:'new-arrival',agentId:undefined,identityPending:undefined,newAgent:undefined,nrAfter:undefined,approved:undefined};
+ const proposed=document('new','rd',next,'review');
+ const previous=document('old','rd',old);
+ const planned=document('odj','cr',{...old,effective:'2026-03-20'});
+ const rows=acknowledgeCspDecisions([planned,previous,proposed]);
+ const result=rows[2].detail.events[0];
+ assert.equal(result.approved,true);
+ assert.equal(result.agentId,old.agentId);
+ assert.equal(result.acknowledgedByDocument?.id,'old');
+ assert.equal(cspProgress('review',rows[2].detail).pending,0);
+ assert.equal(activeCspEvents(rows[2].detail).length,0);
+ assert.deepEqual(acknowledgeCspDecisions(rows),rows);
+ assert.equal(acknowledgeCspDecisions([planned,{...previous,status:'disabled:validated'},rows[2]])[2].detail.events[0].approved,undefined);
+ for(const patch of [{effective:'2026-03-09'},{gfAfter:7},{agency:'AUTRE AGENCE'},{job:'AUTRE EMPLOI'},{nrAfter:115},{agentId:'Z98765'},{team:'AUTRE EQUIPE'}]){
+  assert.equal(acknowledgeCspDecisions([previous,document('new','rd',{...next,...patch},'review')])[1].detail.events[0].approved,undefined);
+ }
+ const conflict=document('other','rd',{...old,agentId:'Z98765',gfAfter:7});
+ assert.equal(acknowledgeCspDecisions([previous,conflict,proposed])[2].detail.events[0].approved,undefined);
+});
+
+test('same admission with an explicitly supported singular/plural job spelling can refer directly to the original ODJ, never a proof chain',()=>{
+ const old:CspEvent={id:'old-arrival',name:'FICTIF ANNE',kind:'admission',agentId:'pending-csp-fiction',identityPending:true,newAgent:true,agency:'AGENCE FICTIVE',job:"RESPONSABLE D'ACTIVITES",gfAfter:7,nrAfter:140,effective:'2026-03-12',page:1,selected:true,approved:true};
+ const source=document('odj','cr',old);
+ const first=document('rd','rd',{...old,id:'first',acknowledgedByDocument:{id:'odj',eventId:old.id,name:source.name,page:old.page,documentType:'cr'}});
+ const latest=document('latest','rd',{...old,id:'latest',agentId:undefined,identityPending:undefined,newAgent:undefined,approved:undefined,job:"RESPONSABLE D'ACTIVITE",nrAfter:undefined},'review');
+ const rows=acknowledgeCspDecisions([source,first,latest]);
+ assert.equal(rows[2].detail.events[0].approved,true);
+ assert.equal(rows[2].detail.events[0].acknowledgedByDocument?.id,'odj');
+ assert.equal(activeCspEvents(rows[2].detail).length,0);
+});
+
+test('confirmed repeated RD list never repeats an award; a genuine separate interval remains independent',()=>{
+ const gain=approved({...base,name:'FICTIF ELISE',agentId:'Z54321',nrSteps:undefined,gfBefore:12,gfAfter:12,nrAfter:245,recordedBefore:{gf:12,nr:240},recordedAfter:{gf:12,nr:245}});
+ const retained=approved({...base,id:'nomination',name:'FICTIF BOB',agentId:'Z54322',kind:'nomination' as const,nrSteps:undefined,reference:'FICTION-123',gfDelta:1,recordedBefore:{gf:10,nr:180},recordedAfter:{gf:11,nr:190}});
+ const old=document('old','rd',gain);
+ old.detail.events.push(retained);
+ const replay=approved({...gain,id:'gain-copy',gfBefore:undefined,gfAfter:undefined,nrAfter:undefined,nrSteps:1,recordedBefore:{gf:12,nr:245},recordedAfter:{gf:12,nr:250}});
+ const revised=document('new','rd',replay);
+ revised.detail.events.push({...retained,id:'nom-copy',recordedBefore:retained.recordedAfter,recordedAfter:undefined});
+ const rows=acknowledgeCspDecisions([old,revised]);
+ assert.equal(rows[1].detail.events[0].acknowledgedByDocument?.id,'old');
+ assert.equal(rows[1].detail.events[1].acknowledgedByDocument?.id,'old');
+ assert.deepEqual(activeCspEvents(rows[1].detail),[]);
+ assert.deepEqual(acknowledgeCspDecisions(rows),rows);
+ // A second document containing an explicit distinct salary interval is not a copy.
+ const distinct={...replay,nrBefore:245,nrAfter:250,reference:'SECOND-EXAMPLE'};
+ const different=acknowledgeCspDecisions([old,{...revised,detail:{...revised.detail,events:[distinct,revised.detail.events[1]]}}]);
+ assert.equal(different[1].detail.events[0].acknowledgedByDocument,undefined);
+ // An isolated independently approved same-day award is not automatically undone.
+ assert.equal(acknowledgeCspDecisions([document('one','rd',gain),document('two','rd',replay)])[1].detail.events[0].acknowledgedByDocument,undefined);
+});
+
+import {calculateNRReport} from '../src/lib/csp-nr-report.ts';
+import {applyNRScopes} from '../src/lib/nr-allocation.ts';
+test('NR accounting and manual pot allocations unchanged when a reissued RD repeats awards and adds an admission',()=>{
+ const movement=approved({...base,name:'FICTIF IRIS',agentId:'Z76543',nrSteps:undefined,gfBefore:10,gfAfter:10,nrAfter:175,recordedBefore:{gf:10,nr:170},recordedAfter:{gf:10,nr:175}});
+ const other=approved({...base,id:'other',name:'FICTIF LOU',agentId:'Z76544',nrSteps:2,recordedBefore:{gf:9,nr:130},recordedAfter:{gf:9,nr:140}});
+ const old=document('original','rd',movement);old.detail.events.push(other);
+ const copy=approved({...movement,id:'copy',gfBefore:undefined,gfAfter:undefined,nrAfter:undefined,nrSteps:1,recordedBefore:{gf:10,nr:175},recordedAfter:{gf:10,nr:180}});
+ const revision=document('revision','rd',copy);
+ revision.detail.events.push({...other,id:'other-copy',recordedBefore:other.recordedAfter,recordedAfter:undefined},
+  approved({id:'arrival',name:'FICTIF PIERRE',kind:'admission',newAgent:true,identityPending:true,agentId:'pending-csp-example',gfAfter:5,nrAfter:95,agency:'AGENCE FICTIVE',job:'EMPLOI FICTIF',effective:'2026-03-11',page:3,selected:true}));
+ const report=(docs:ReturnType<typeof document>[])=>calculateNRReport(docs.map(d=>({...d,documentType:d.detail.documentType as 'rd',events:d.detail.events})),2026);
+ const before=report([old]);const result=report(acknowledgeCspDecisions([old,revision]));
+ assert.equal(before.total,3);
+ assert.ok(report([old,revision]).total>3,'replaying the approved copy would inflate the report');
+ assert.deepEqual({...result,rows:result.rows.map(({reconciledRowIds,...r})=>r)},{...before,rows:before.rows.map(({reconciledRowIds,...r})=>r)});
+ const overrides=[{rowId:'original:'+movement.id,agentId:movement.agentId!,scope:'ulm' as const,agency:'AGENCE FICTIVE',relatedAgency:'',reason:'Attribution vérifiée'}];
+ assert.deepEqual(applyNRScopes(result,overrides).potTotals,applyNRScopes(before,overrides).potTotals);
+ const assignedCopy={...overrides[0],rowId:'revision:'+copy.id,scope:'outside_ulm' as const};
+ const assignedOriginal={...assignedCopy,rowId:'original:'+movement.id};
+ assert.deepEqual(applyNRScopes(result,[assignedCopy]).potTotals,applyNRScopes(before,[assignedOriginal]).potTotals);
+ assert.equal(applyNRScopes(result,[assignedCopy]).rows.find(r=>r.id===assignedOriginal.rowId)?.allocationConfirmed,true);
+});
+
+import {prepareCspDocuments} from '../src/lib/csp-candidates.ts';
+import type {AgentData} from '../src/lib/agents.ts';
+test('import preview uses the previous RD for an unchanged admission rather than blocking on the original ODJ date',()=>{
+ const accepted:CspEvent={id:'a',name:'FICTIF MARIN',kind:'admission',agentId:'pending-csp-fiction',identityPending:true,newAgent:true,agency:'AGENCE FICTIVE',job:'EMPLOI EXEMPLE',gfAfter:6,nrAfter:105,effective:'2026-03-19',page:1,selected:true,approved:true};
+ const newEvent={...accepted,id:'b',agentId:undefined,identityPending:undefined,newAgent:undefined,nrAfter:undefined,approved:undefined};
+ const meeting='2026-03-24';
+ const docs=[{id:'odj',name:'ODJ fictif',date:meeting,status:'validated',documentType:'cr' as const,events:[{...accepted,effective:'2026-03-26'}]},
+  {id:'rd',name:'RD fictif',date:meeting,status:'validated',documentType:'rd' as const,events:[accepted]}];
+ const data={sources:[{id:'annual',primary:true,date:'2025-12-31',label:'Fictif'}],records:[],events:[],issues:[],updated:''} as unknown as AgentData;
+ const p=prepareCspDocuments(data,[newEvent],docs,meeting,docs,{id:'revision',name:'RD rectificatif fictif',documentType:'rd'})[0];
+ assert.equal(p.approved,true);
+ assert.equal(p.acknowledgedByDocument?.id,'rd');
+ assert.equal(p.extractionIssue,undefined);
+});
