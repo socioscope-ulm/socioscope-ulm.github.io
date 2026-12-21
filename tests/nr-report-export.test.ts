@@ -1,0 +1,53 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import * as XLSX from 'xlsx';
+import {buildNRWorkbook,NR_EXPORT_SHEETS} from '../src/lib/nr-report-export.ts';
+import {emptyNRPots,NR_POTS,type AccountedNRRow,type NRPotCounts} from '../src/lib/nr-allocation.ts';
+
+function row(id:string,name:string,nr:number|null,counts:Partial<NRPotCounts>,manual=false):AccountedNRRow{
+ return {id,agentId:'001'+id,name,effective:'2026-01-01',agency:'AMT EST',kind:'avancement',motif:'Avancement',
+ beforeNR:150,afterNR:nr===null?null:150+5*nr,beforeGF:9,afterGF:9,nr,source:'csp',
+ documentId:'rd',document:'RD.pdf',meetingDate:'2026-02-01',justification:nr===null?'à vérifier':'écart NR',
+ allocationScope:'ulm',accountingAgency:'AMT EST',relatedAgency:'AMT EST',allocationReason:manual?'Classement manuel validé':'',
+ allocationConfirmed:manual,potCounts:{...emptyNRPots(),...counts},automaticPotCounts:{...emptyNRPots(),ordinary:nr??0}};
+}
+const data=[
+ row('1','ZOLA',2,{ordinary:2}),row('2','ÉVRARD',3,{ordinary:1,ega_pro:2},true),
+ row('3','ADAM',1,{parcours_mandates:1},true),row('4','BENOIT',4,{posthume:4}),
+ row('5','DUPONT',1,{salary_rebalance:1}),row('6','DURAND',2,{cedantes:2}),
+ row('7','FAVRE',1,{to_clarify:1}),row('8','GARCIA',null,{}),row('9','HERVE',0,{})
+];
+const details=(book:XLSX.WorkBook,name:string)=>XLSX.utils.sheet_to_json<Record<string,unknown>>(book.Sheets[name],{defval:''});
+const share='NR attribués dans cet onglet';
+test('Excel : onglets par contingent, total exact et split manuel sans double comptage',()=>{
+ const book=buildNRWorkbook(data,2026);
+ const reopened=XLSX.read(XLSX.write(book,{type:'buffer',bookType:'xlsx'}),{type:'buffer'});
+ assert.deepEqual(reopened.SheetNames,['Synthèse',...NR_POTS.map(p=>NR_EXPORT_SHEETS[p]),'Gains à vérifier','Sans NR']);
+ const ai=details(reopened,'AI'),ega=details(reopened,'Éga pro');
+ assert.deepEqual(ai.map(r=>r.Agent),['ÉVRARD','ZOLA']);
+ assert.equal(ai[0][share],1);
+ assert.equal(ega[0][share],2);
+ assert.equal(ega[0]['NR collectés (mouvement entier)'],3);
+ assert.equal(ega[0]['Classement manuel'],'Oui');
+ assert.equal(ega[0]['Identifiant du mouvement'],ai[0]['Identifiant du mouvement']);
+ assert.equal(ega[0].Identifiant,'0012');
+ assert.equal(details(reopened,'Gains à vérifier')[0][share],'');
+ assert.equal(details(reopened,'Sans NR')[0][share],0);
+ const total=NR_POTS.flatMap(p=>details(reopened,NR_EXPORT_SHEETS[p])).reduce((sum,r)=>sum+Number(r[share]),0);
+ assert.equal(total,data.reduce((sum,r)=>sum+(r.nr??0),0));
+ const summary=XLSX.utils.sheet_to_json<unknown[]>(reopened.Sheets['Synthèse'],{header:1});
+ assert.deepEqual(summary.at(-1),['Total de la sélection','Situations distinctes',9,14]);
+});
+test('Excel : export filtré ne réintroduit pas les autres contingents ni les agents absents de la sélection',()=>{
+ const selection=data.filter(r=>r.id!=='3');
+ const specific=buildNRWorkbook(selection,2026,'specific');
+ assert.deepEqual(specific.SheetNames,['Synthèse','Éga pro','Posthumes','Détachés syndicaux et sociaux','Rééquilibrage salarial']);
+ assert.equal(details(specific,'Détachés syndicaux et sociaux').length,0);
+ assert.equal(details(specific,'Éga pro')[0][share],2);
+ const ai=buildNRWorkbook(data,2026,'ordinary');
+ assert.deepEqual(ai.SheetNames,['Synthèse','AI']);
+ assert.equal(details(ai,'AI').length,2);
+ const unchecked=buildNRWorkbook(data,2026,'unchecked');
+ assert.deepEqual(unchecked.SheetNames,['Synthèse','Gains à vérifier']);
+ assert.deepEqual(details(unchecked,'Gains à vérifier').map(r=>r.Agent),['GARCIA']);
+});
