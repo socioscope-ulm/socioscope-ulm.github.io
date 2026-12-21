@@ -54,19 +54,29 @@ export function buildNRWorkbook(rows:AccountedNRRow[],year:number,filter:NRExpor
  const selectedLabel=filter==='all'?'Toutes les décisions':filter==='specific'?'Mesures spécifiques':filter==='unchecked'?'Gains à vérifier':NR_POT_LABELS[filter];
  const summary=XLSX.utils.aoa_to_sheet([
   ['Bilan de NR ULM',year],['Contingent exporté',selectedLabel],
-  ['Comptage : additionner uniquement les NR attribués dans chaque onglet.'],
+  ['Comptage : utiliser le total des NR attribués dans chaque onglet (la colonne NR collectés est indicative).'],
   ['Une situation répartie entre plusieurs contingents figure dans chaque onglet concerné, avec sa part de NR.'],
   [],
   ['Onglet','Contingent','Situations','NR attribués'],
   ...summaryRows,
-  ['Total de la sélection','Situations distinctes',included.size,total]
+  ['Total de la sélection','Situations distinctes',included.size,sheets.some(s=>s.known)?total:'']
  ]);
  summary['!cols']=[{wch:35},{wch:82},{wch:16},{wch:20}];
  XLSX.utils.book_append_sheet(wb,summary,'Synthèse');
  for(const s of sheets){
-  const ws=XLSX.utils.aoa_to_sheet([header,...s.rows.map(r=>rowValues(r,s.amount(r)))]);
+  const totalRow:Cell[]=header.map(()=> '');
+  totalRow[1]='TOTAL ONGLET ('+s.rows.length+' situation'+(s.rows.length>1?'s':'')+')';
+  const amount=s.rows.reduce((sum,r)=>sum+(s.amount(r)??0),0);
+  totalRow[11]=s.known?amount:'';
+  const ws=XLSX.utils.aoa_to_sheet([header,...s.rows.map(r=>rowValues(r,s.amount(r))),totalRow]);
   ws['!cols']=widths.map(wch=>({wch}));
-  if(ws['!ref'])ws['!autofilter']={ref:ws['!ref']};
+  // Keep the total outside the filter range, and never sum the full-movement
+  // reference column (one movement can be shared across several contingents).
+  ws['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:s.rows.length,c:header.length-1}})};
+  if(s.known&&s.rows.length){
+   const address=XLSX.utils.encode_cell({r:s.rows.length+1,c:11});
+   ws[address]={t:'n',v:amount,f:'SUM(L2:L'+(s.rows.length+1)+')'};
+  }
   XLSX.utils.book_append_sheet(wb,ws,s.name);
  }
  return wb;
