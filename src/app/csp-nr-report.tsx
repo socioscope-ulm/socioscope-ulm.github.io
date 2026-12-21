@@ -16,17 +16,12 @@ const shortLabels:Record<NRPot,string>={ordinary:'AI',ega_pro:'Éga pro',posthum
 const count=(r:AccountedNRRow,p:DetailFilter)=>p==='all'?(r.nr??0):p==='specific'?specificNRCount(r.potCounts):p==='unchecked'?Number(r.nr===null):r.potCounts[p];
 const sumPot=(rows:AccountedNRRow[],p:DetailFilter)=>rows.reduce((s,r)=>s+count(r,p),0);
 const label=(p:DetailFilter)=>p==='all'?'Toutes les décisions':p==='specific'?'Mesures spécifiques':p==='unchecked'?'Situations dont le gain est à vérifier':NR_POT_LABELS[p];
-function csv(rows:AccountedNRRow[],year:number,filter:DetailFilter='all'){
- const values=[['Identifiant','Agent','Agence au moment du mouvement','Agence attributaire','Agence de rattachement','Date d’effet','Motif','GF avant','GF après','NR avant','NR après','NR collectés',...NR_POTS.map(p=>shortLabels[p]),'NR dans le filtre','Classement manuel','Justification du classement','Proposition automatique','Preuve documentaire','Provenance','Date de CSP','Document','Contrôle'],
- ...rows.map(r=>[r.agentId,r.name,r.agency,r.accountingAgency,r.relatedAgency,r.effective,r.motif,r.beforeGF??'',r.afterGF??'',r.beforeNR??'',r.afterNR??'',r.nr??'',...NR_POTS.map(p=>r.potCounts[p]),filter==='unchecked'?'':count(r,filter),r.allocationConfirmed?'Oui':'Non',r.allocationReason,NR_POTS.filter(p=>r.automaticPotCounts[p]>0).map(p=>`${r.automaticPotCounts[p]} ${shortLabels[p]}`).join(' + '),r.potEvidence??'',r.source==='manual'?'Administratif':'CSP',r.meetingDate,r.supportingDocument?r.document+' / Pièce associée : '+r.supportingDocument:r.document,r.justification])];
- const contents='\ufeff'+values.map(row=>row.map(value=>'"'+String(value).replaceAll('"','""')+'"').join(';')).join('\r\n');
- const url=URL.createObjectURL(new Blob([contents],{type:'text/csv;charset=utf-8'}));
- const a=document.createElement('a');a.href=url;a.download='bilan-nr-ulm-'+year+(filter==='all'?'':'-'+filter)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-}
 function CspNRAttributedReport({onChanged,externalRevision=0}:{onChanged:()=>void;externalRevision?:number}){
  const [year,setYear]=useState(new Date().getFullYear());
  const [report,setReport]=useState<Report|null>(null);
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[revision,setRevision]=useState(0),[hasOpened,setHasOpened]=useState(false);
+ const [exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
+ const exportExcel=async(rows:AccountedNRRow[],selectedYear:number,filter:DetailFilter='all')=>{if(exporting)return;setExporting(true);setExportError('');try{const {downloadNRWorkbook}=await import('../lib/nr-report-export');downloadNRWorkbook(rows,selectedYear,filter);}catch(e){setExportError('Export Excel impossible : '+(e instanceof Error?e.message:String(e)));}finally{setExporting(false);}};
  const [agency,setAgency]=useState(''),[kind,setKind]=useState(''),[search,setSearch]=useState('');
  const [showDetail,setShowDetail]=useState(false),[page,setPage]=useState(0),[detailFilter,setDetailFilter]=useState<DetailFilter>('all');
  const [editing,setEditing]=useState<AccountedNRRow|null>(null),[draft,setDraft]=useState<NRPotCounts>(emptyNRPots),[mode,setMode]=useState<NRPot|'split'>('ordinary');
@@ -73,9 +68,9 @@ function CspNRAttributedReport({onChanged,externalRevision=0}:{onChanged:()=>voi
     <label>Agence<select value={agency} onChange={e=>setAgency(e.target.value)}><option value="">Toute l’ULM</option>{agencies.map(a=><option value={a} key={a}>{a}</option>)}</select></label>
     <label>Motif<select value={kind} onChange={e=>setKind(e.target.value)}><option value="">Tous</option><option value="avancement">Avancement au choix</option><option value="reclassement">Reclassement</option><option value="nomination">Nomination</option><option value="mutation">Mutation d’office</option><option value="mesure">Mesure salariale</option><option value="posthume">Avancement à titre posthume</option></select></label>
     <button className="btn" disabled={busy||saving} onClick={()=>{setEditing(null);setRevision(v=>v+1);onChanged();}}><RefreshCw size={15}/>Actualiser</button>
-    <button className="btn" disabled={!report||!rows.length} onClick={()=>csv(rows,year)}><Download size={15}/>Exporter CSV</button>
+    <button className="btn" disabled={exporting||!report||!rows.length} onClick={()=>void exportExcel(rows,year)}><Download size={15}/>{exporting?'Export en cours…':'Exporter Excel'}</button>
    </div>
-   {busy&&<p>Calcul du bilan…</p>}{error&&<p role="alert" className="notice">{error}</p>}{saveNotice&&<p role="status" className="notice">{saveNotice}</p>}
+   {exportError&&<p role="alert" className="notice">{exportError}</p>}{busy&&<p>Calcul du bilan…</p>}{error&&<p role="alert" className="notice">{error}</p>}{saveNotice&&<p role="status" className="notice">{saveNotice}</p>}
    {report&&!busy&&<>
     <div className="nr-pots-grid">
      <div className="nr-pot-group">{summaryButton('Pot AI',ai,'ordinary',true)}{year===2026&&!agency&&!kind&&<p className="filter-note">Référence Direction : <strong>1 076</strong> · Écart : <strong>{ai>=1076?'+':''}{fmt(ai-1076)}</strong></p>}</div>
@@ -91,7 +86,7 @@ function CspNRAttributedReport({onChanged,externalRevision=0}:{onChanged:()=>voi
     <button type="button" className="btn" onClick={()=>{if(showDetail){setShowDetail(false);setEditing(null);}else openDetail('all');}}>{showDetail?'Masquer le détail':'Afficher toutes les décisions et classer ('+rows.length+')'}</button>
     {showDetail&&<div id="nr-report-details" ref={detailRef} tabIndex={-1} style={{outline:'none',marginTop:20}}>
      <h3>{label(detailFilter)} — {fmt(detailRows.length)} situation(s)</h3>
-     <div style={{display:'flex',flexWrap:'wrap',gap:10,alignItems:'end'}}><label>Contingent<select value={detailFilter} onChange={e=>{setDetailFilter(e.target.value as DetailFilter);setPage(0);}}><option value="all">Toutes les décisions</option><option value="specific">Toutes les mesures spécifiques</option>{NR_POTS.map(p=><option key={p} value={p}>{NR_POT_LABELS[p]}</option>)}<option value="unchecked">Gains à vérifier</option></select></label><label>Rechercher un agent<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Nom, prénom ou NNI"/></label><button className="btn" disabled={!detailRows.length} onClick={()=>csv(detailRows,year,detailFilter)}><Download size={15}/>Exporter la sélection</button></div>
+     <div style={{display:'flex',flexWrap:'wrap',gap:10,alignItems:'end'}}><label>Contingent<select value={detailFilter} onChange={e=>{setDetailFilter(e.target.value as DetailFilter);setPage(0);}}><option value="all">Toutes les décisions</option><option value="specific">Toutes les mesures spécifiques</option>{NR_POTS.map(p=><option key={p} value={p}>{NR_POT_LABELS[p]}</option>)}<option value="unchecked">Gains à vérifier</option></select></label><label>Rechercher un agent<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Nom, prénom ou NNI"/></label><button className="btn" disabled={exporting||!detailRows.length} onClick={()=>void exportExcel(detailRows,year,detailFilter)}><Download size={15}/>Exporter la sélection (Excel)</button></div>
      {editing&&<form ref={editorRef} tabIndex={-1} className="notice nr-allocation-editor" onSubmit={event=>{event.preventDefault();void save();}}>
       <h4>Classement comptable — {editing.name}</h4><p>{dated(editing.effective)} · {editing.motif} · {editing.nr} NR · {editing.document}</p>
       <p>Proposition automatique : {NR_POTS.filter(p=>editing.automaticPotCounts[p]>0).map(p=>`${editing.automaticPotCounts[p]} ${shortLabels[p]}`).join(' + ')}{editing.potEvidence?' · '+editing.potEvidence:''}</p>
