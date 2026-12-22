@@ -2,7 +2,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {defaultMovementColumns,getMovementColumns,optionalMovementColumns,type OptionalMovementColumn} from '../lib/csp-quarterly-columns';
 import {ChevronRight,Download,RefreshCw,FileText} from 'lucide-react';
-import {calculateQuarterlyReport,isQuarterlySource,matchesQuarterlyScope,isMeetingInPeriod,resolveQuarterlyPeriod,quarterlyScopeLabels,quarterlyScopeTitles,kindLabels,quarterlyDocumentScope,isCadresDocument,withExeMaitriseChoice,cleanExeMaitriseChoices,setExeMaitriseChoice,quarterBounds} from '../lib/csp-quarterly-report';
+import {calculateQuarterlyReport,isQuarterlySource,matchesQuarterlyScope,isMeetingInPeriod,resolveQuarterlyPeriod,quarterlyScopeLabels,quarterlyScopeTitles,kindLabels,quarterlyDocumentScope,isCadresDocument,withExeMaitriseChoice,cleanExeMaitriseChoices,setExeMaitriseChoice,quarterBounds,isInitialGlobalQuarter} from '../lib/csp-quarterly-report';
 import {enrichQuarterlyAnnotations,recoverQuarterlyAnnotationsFromPages} from '../lib/csp-quarterly-annotations';
 import {annotationForCspKind} from '../lib/csp-annotation-rules.ts';
 import {needsRDNominationAptitude,recoverRDNominationAptitudes} from '../lib/csp-quarterly-aptitude.ts';
@@ -107,6 +107,7 @@ function QuarterlyGenerator({revision,scope,choices}:{revision:number;scope:Quar
  const [manualPreviousClosing,setManualPreviousClosing]=useState('');
  const [year,setYear]=useState(current.getFullYear());
  const [quarter,setQuarter]=useState(Math.ceil((current.getMonth()+1)/3));
+ const initialGlobalQuarter=scope==='all'&&isInitialGlobalQuarter(year,quarter);
  const [includeCandidates,setIncludeCandidates]=useState(false);
  const [selectedColumns,setSelectedColumns]=useState<OptionalMovementColumn[]>(defaultMovementColumns);
  const [busy,setBusy]=useState(false);
@@ -231,7 +232,7 @@ function QuarterlyGenerator({revision,scope,choices}:{revision:number;scope:Quar
     const civil=quarterBounds(year,quarter);
     const previous=quarterBounds(quarter===1?year-1:year,quarter===1?4:quarter-1);
     const unclassified=imports.filter(d=>['review','validated'].includes(d.status)&&!quarterlyDocumentScope(d)&&d.exeMaitriseOverride!==false&&
-     d.date>=(scope==='all'?previous.start:civil.start)&&d.date<civil.end);
+     d.date>=(scope==='all'&&!initialGlobalQuarter?previous.start:civil.start)&&d.date<civil.end);
     if(unclassified.length)nextReport.alerts.unshift(unclassified.length+' document(s) CSP non identifié(s) sur la période de référence. Vérifiez la liste des documents EXE MAÎTRISE pour éviter des omissions.');
    }
    if(request===generation.current){setReport(nextReport);setAnnotationWarnings(readWarnings);setLoadRevision(v=>v+1);}
@@ -256,7 +257,7 @@ function QuarterlyGenerator({revision,scope,choices}:{revision:number;scope:Quar
     <summary><ChevronRight size={16} className="folder-chevron"/><FileText size={18}/><strong>Règles de création du compte rendu</strong><span className="badge">En savoir plus</span></summary>
     <div className="document-folder-content">
      <ul style={{paddingLeft:20,display:'grid',gap:8}}>
-      <li><b>Périmètre :</b> {scope==='all'?'Les séances des deux CSP sont retenues après la date de clôture EXE MAÎTRISE précédente, jusqu’à la date de clôture du trimestre choisi incluse. La date d’effet ne détermine pas la période.':'Seules les séances '+scopeLabel+' du trimestre choisi apparaissent ; la date d’effet est affichée séparément, même si elle appartient à un autre trimestre.'}</li>
+      <li><b>Périmètre :</b> {scope==='all'?(initialGlobalQuarter?'Les séances des deux CSP sont retenues à partir du 1er janvier 2026 jusqu’à la date de clôture EXE MAÎTRISE incluse.':'Les séances des deux CSP sont retenues après la date de clôture EXE MAÎTRISE précédente, jusqu’à la date de clôture du trimestre choisi incluse.')+' La date d’effet ne détermine pas la période.':'Seules les séances '+scopeLabel+' du trimestre choisi apparaissent ; la date d’effet est affichée séparément, même si elle appartient à un autre trimestre.'}</li>
       <li><b>Une seule présentation par décision :</b> un mouvement déjà présenté dans une CSP antérieure n’est pas repris comme un nouveau mouvement. Le rapprochement utilise l’agent, le motif, la date d’effet, les références et les valeurs GF/NR. Deux véritables évolutions restent distinctes.</li>
       <li><b>ODJ et RD :</b> un mouvement confirmé ne compte qu’une fois, même si le RD présente le NR final dans une autre colonne.</li>
       <li><b>GF constant :</b> un RD qui confirme une nomination à GF constant peut valider les valeurs GF/NR de l’ODJ correspondant.</li>
@@ -277,7 +278,7 @@ function QuarterlyGenerator({revision,scope,choices}:{revision:number;scope:Quar
     <option value={1}>T1 · Janvier à mars</option><option value={2}>T2 · Avril à juin</option>
     <option value={3}>T3 · Juillet à septembre</option><option value={4}>T4 · Octobre à décembre</option>
    </select></label>
-   {scope==='all'&&<label>Date de clôture EXE MAÎTRISE précédente (uniquement si non importée)
+   {scope==='all'&&!initialGlobalQuarter&&<label>Date de clôture EXE MAÎTRISE précédente (uniquement si non importée)
     <input type="date" disabled={busy} value={manualPreviousClosing} onChange={e=>setManualPreviousClosing(e.target.value)}/>
    </label>}
    <button className="btn" disabled={busy} onClick={()=>void prepare()}>
@@ -285,7 +286,8 @@ function QuarterlyGenerator({revision,scope,choices}:{revision:number;scope:Quar
    </button>
   </div>
   {scope==='all'&&<p className="filter-note">La dernière date de séance EXE MAÎTRISE active (identification automatique ou sélection manuelle) de chaque trimestre civil détermine sa clôture. Les CSP cadres du jour de clôture sont incluses ; celles du lendemain et suivantes relèvent du trimestre suivant.</p>}
-  {report?.period.previousClosing&&report.period.closing&&<p className="notice" role="status"><b>Période réelle :</b> après le {report.period.previousClosing.split('-').reverse().join('/')} (exclu) jusqu’au {report.period.closing.split('-').reverse().join('/')} (inclus).</p>}
+  {initialGlobalQuarter&&<p role="status" style={{marginBottom:12}}><b>Premier compte rendu global :</b> début fixé au 01/01/2026. Aucune CSP précédente nécessaire.</p>}
+  {report?.period.closing&&<p className="notice" role="status"><b>Période réelle :</b> du {report.period.start.split('-').reverse().join('/')} au {report.period.closing.split('-').reverse().join('/')} inclus.</p>}
   <fieldset disabled={busy} style={{margin:'16px 0',padding:16,border:'1px solid #ddd',borderRadius:8}}>
    <legend>Options de présentation du compte rendu</legend>
    <p className="filter-note">Toujours présentes : Nom / prénom, Agence / poste et CSP / effet. La colonne NR + apparaît automatiquement sur les mouvements concernés, sauf admission au stage et titularisation. Les quatre options ci-dessous sont décochées par défaut.</p>

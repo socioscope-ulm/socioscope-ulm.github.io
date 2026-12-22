@@ -135,7 +135,7 @@ export async function downloadQuarterlyPpt(report:QuarterlyReport,includeCandida
  const ppt=new PptxGenJS() as Presentation;
  ppt.layout='LAYOUT_WIDE';ppt.author='CGT ULM - Socioscope';
  const scopeLabel=quarterlyScopeLabels[report.scope];
- const periodLabel=report.period.previousClosing&&report.period.closing
+ const periodLabel=report.period.closing
   ?'Du '+date(report.period.start)+' au '+date(report.period.closing)
   :quarterLabel(report.year,report.quarter);
  ppt.title='Compte rendu '+scopeLabel+' T'+report.quarter+' '+report.year;

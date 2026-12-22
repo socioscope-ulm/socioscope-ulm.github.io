@@ -547,21 +547,21 @@ const uniqueEvent=(id:string,changes:Partial<QuarterlyEvent>={})=>ev({id,agentId
 
 test('CR global : la clôture EXE MAÎTRISE est inclusive, sans chevauchement ni trou entre deux trimestres',()=>{
  const documents=[
-  meetingDoc('previous','2025-12-10','exe'),
-  meetingDoc('previous-rd','2025-12-10','exe',[],{documentType:'rd'}),
-  meetingDoc('on-previous','2025-12-10','cadres',[uniqueEvent('before')]),
-  meetingDoc('tail','2025-12-11','cadres',[uniqueEvent('tail')]),
-  meetingDoc('january','2026-01-19','cadres',[uniqueEvent('january')]),
-  meetingDoc('close','2026-03-03','exe',[uniqueEvent('close')]),
-  meetingDoc('same-day','2026-03-03','cadres',[uniqueEvent('same-day')]),
-  meetingDoc('after','2026-03-04','cadres',[uniqueEvent('after')]),
-  meetingDoc('next','2026-06-02','exe',[uniqueEvent('next')]),
-  meetingDoc('disabled','2026-03-30','exe',[],{status:'disabled:validated'})
+  meetingDoc('previous','2026-12-10','exe'),
+  meetingDoc('previous-rd','2026-12-10','exe',[],{documentType:'rd'}),
+  meetingDoc('on-previous','2026-12-10','cadres',[uniqueEvent('before')]),
+  meetingDoc('tail','2026-12-11','cadres',[uniqueEvent('tail')]),
+  meetingDoc('january','2027-01-19','cadres',[uniqueEvent('january')]),
+  meetingDoc('close','2027-03-03','exe',[uniqueEvent('close')]),
+  meetingDoc('same-day','2027-03-03','cadres',[uniqueEvent('same-day')]),
+  meetingDoc('after','2027-03-04','cadres',[uniqueEvent('after')]),
+  meetingDoc('next','2027-06-02','exe',[uniqueEvent('next')]),
+  meetingDoc('disabled','2027-03-30','exe',[],{status:'disabled:validated'})
  ];
- const t1=calculateQuarterlyReport(documents,2026,1,'all');
- const t2=calculateQuarterlyReport(documents,2026,2,'all');
- assert.equal(t1.period.previousClosing,'2025-12-10');
- assert.equal(t1.period.closing,'2026-03-03');
+ const t1=calculateQuarterlyReport(documents,2027,1,'all');
+ const t2=calculateQuarterlyReport(documents,2027,2,'all');
+ assert.equal(t1.period.previousClosing,'2026-12-10');
+ assert.equal(t1.period.closing,'2027-03-03');
  assert.deepEqual(t1.rows.map(r=>r.name).sort(),['AGENT FICTIF close','AGENT FICTIF january','AGENT FICTIF same-day','AGENT FICTIF tail']);
  assert.equal(t2.period.previousClosing,t1.period.closing);
  assert.equal(t2.period.start,t1.period.end);
@@ -571,23 +571,23 @@ test('CR global : la clôture EXE MAÎTRISE est inclusive, sans chevauchement ni
 
 test('CR global : plusieurs dates actives, RD dupliqués, et date précédente absente',()=>{
  const docs=[
-  meetingDoc('earlier','2025-12-01','exe'),
-  meetingDoc('previous','2025-12-12','exe'),
-  meetingDoc('early','2026-03-02','exe'),
-  meetingDoc('close','2026-03-11','exe'),
-  meetingDoc('close-rd','2026-03-11','exe',[],{documentType:'rd'}),
-  meetingDoc('disabled','2026-03-28','exe',[],{status:'disabled:review'})
+  meetingDoc('earlier','2026-12-01','exe'),
+  meetingDoc('previous','2026-12-12','exe'),
+  meetingDoc('early','2027-03-02','exe'),
+  meetingDoc('close','2027-03-11','exe'),
+  meetingDoc('close-rd','2027-03-11','exe',[],{documentType:'rd'}),
+  meetingDoc('disabled','2027-03-28','exe',[],{status:'disabled:review'})
  ];
- const p=resolveQuarterlyPeriod(docs,2026,1,'all');
- assert.equal(p.previousClosing,'2025-12-12');
- assert.equal(p.closing,'2026-03-11');
+ const p=resolveQuarterlyPeriod(docs,2027,1,'all');
+ assert.equal(p.previousClosing,'2026-12-12');
+ assert.equal(p.closing,'2027-03-11');
  assert.equal(p.warnings.length,2);
- assert.throws(()=>resolveQuarterlyPeriod(docs.slice(2),2026,1,'all'),/clôture.*précédent/i);
- const manual=resolveQuarterlyPeriod(docs.slice(2),2026,1,'all','2025-12-12');
- assert.equal(manual.start,'2025-12-13');
+ assert.throws(()=>resolveQuarterlyPeriod(docs.slice(2),2027,1,'all'),/clôture.*précédent/i);
+ const manual=resolveQuarterlyPeriod(docs.slice(2),2027,1,'all','2026-12-12');
+ assert.equal(manual.start,'2026-12-13');
  assert.match(manual.warnings[0],/manuellement/);
- assert.throws(()=>resolveQuarterlyPeriod(docs.slice(2),2026,1,'all','2026-01-01'),/clôture.*précédent/i);
- assert.throws(()=>resolveQuarterlyPeriod(docs.slice(0,2),2026,1,'all'),/Aucune date/);
+ assert.throws(()=>resolveQuarterlyPeriod(docs.slice(2),2027,1,'all','2027-01-01'),/clôture.*précédent/i);
+ assert.throws(()=>resolveQuarterlyPeriod(docs.slice(0,2),2027,1,'all'),/Aucune date/);
 });
 
 test('CR global : rapprochement entre collèges de la même décision antérieure, pas des deux vraies progressions',()=>{
@@ -656,29 +656,56 @@ test('Classification manuelle EXE MAÎTRISE : choix par identifiant, indépendan
 });
 
 test('Documents manuellement sélectionnés : ODJ/RD rapprochés, clôture réelle et historique partagé entre les deux rapports',()=>{
- const event=uniqueEvent('same',{kind:'avancement',effective:'2026-01-01',gfBefore:8,gfAfter:8,nrBefore:100,nrAfter:105,nrSteps:1});
- const prior=meetingDoc('prior-manual','2025-12-05','exe',[event],{name:'Relevé de décisions annuel.pdf',documentType:'rd'});
- const odj=meetingDoc('odj-manual','2026-03-07','exe',[uniqueEvent('new')],{name:'Ordre du jour – séance du trimestre.pdf',status:'review'});
+ const event=uniqueEvent('same',{kind:'avancement',effective:'2027-01-01',gfBefore:8,gfAfter:8,nrBefore:100,nrAfter:105,nrSteps:1});
+ const prior=meetingDoc('prior-manual','2026-12-05','exe',[event],{name:'Relevé de décisions annuel.pdf',documentType:'rd'});
+ const odj=meetingDoc('odj-manual','2027-03-07','exe',[uniqueEvent('new')],{name:'Ordre du jour – séance du trimestre.pdf',status:'review'});
  const rd={...odj,id:'rd-manual',name:'Décisions – séance du trimestre.pdf',documentType:'rd' as const,status:'validated'};
- const late=meetingDoc('extra','2026-03-28','exe',[uniqueEvent('outside')]);
- const repeated=meetingDoc('repeat','2026-01-13','cadres',[{...event,id:'repeat'}]);
- const sameDay=meetingDoc('cadres-same','2026-03-07','cadres',[uniqueEvent('cadres')]);
+ const late=meetingDoc('extra','2027-03-28','exe',[uniqueEvent('outside')]);
+ const repeated=meetingDoc('repeat','2027-01-13','cadres',[{...event,id:'repeat'}]);
+ const sameDay=meetingDoc('cadres-same','2027-03-07','cadres',[uniqueEvent('cadres')]);
  const disabled={...late,id:'disabled-manual',name:'Document désactivé.pdf',status:'disabled:validated'};
  const choices=cleanExeMaitriseChoices({'prior-manual':true,'odj-manual':true,'rd-manual':true,extra:false,'disabled-manual':true});
  const docs=[prior,odj,rd,late,repeated,sameDay,disabled].map(d=>withExeMaitriseChoice(d,choices));
- const exe=calculateQuarterlyReport(docs,2026,1,'exe-maitrise');
+ const exe=calculateQuarterlyReport(docs,2027,1,'exe-maitrise');
  assert.deepEqual(exe.sources.map(s=>s.id),['odj-manual','rd-manual']);
  assert.equal(exe.rows.length,1);
  assert.equal(exe.pendingDocuments,0);
  assert.equal(exe.sources[0].confirmedByRDForReport,true);
  assert.ok(exe.sources.every(s=>s.family==='exe-maitrise'));
- const all=calculateQuarterlyReport(docs,2026,1,'all');
- assert.equal(all.period.previousClosing,'2025-12-05');
- assert.equal(all.period.closing,'2026-03-07');
+ const all=calculateQuarterlyReport(docs,2027,1,'all');
+ assert.equal(all.period.previousClosing,'2026-12-05');
+ assert.equal(all.period.closing,'2027-03-07');
  assert.deepEqual(all.rows.map(r=>r.name).sort(),['AGENT FICTIF cadres','AGENT FICTIF new']);
  assert.equal(all.previouslyReported.length,1);
  assert.equal(all.previouslyReported[0].originalDocument,prior.name);
  assert.ok(!all.alerts.some(a=>a.includes('CSP EXE MAÎTRISE enregistrés')&&a.includes('non associé')));
  assert.ok(all.alerts.some(a=>a.includes('CSP cadres enregistrés')&&a.includes('RD non associé')));
- assert.equal(calculateQuarterlyReport(docs,2026,1).sources.length,2);
+ assert.equal(calculateQuarterlyReport(docs,2027,1).sources.length,2);
+});
+
+test('Premier rapport global T1 2026 : début fixe au 1er janvier, aucune CSP antérieure requise',()=>{
+ const docs=[
+  meetingDoc('new-year','2026-01-01','cadres',[uniqueEvent('first')]),
+  meetingDoc('before-close','2026-02-20','cadres',[uniqueEvent('feb')]),
+  meetingDoc('close','2026-03-05','exe',[uniqueEvent('close')]),
+  meetingDoc('on-close','2026-03-05','cadres',[uniqueEvent('same-day')]),
+  meetingDoc('after','2026-03-06','cadres',[uniqueEvent('next')]),
+  meetingDoc('close-t2','2026-06-10','exe',[uniqueEvent('t2')])
+ ];
+ const t1=calculateQuarterlyReport(docs,2026,1,'all');
+ assert.equal(t1.period.start,'2026-01-01');
+ assert.equal(t1.period.previousClosing,undefined);
+ assert.equal(t1.period.closing,'2026-03-05');
+ assert.equal(t1.period.end,'2026-03-06');
+ assert.deepEqual(t1.rows.map(r=>r.name).sort(),['AGENT FICTIF close','AGENT FICTIF feb','AGENT FICTIF first','AGENT FICTIF same-day']);
+ const t2=calculateQuarterlyReport(docs,2026,2,'all');
+ assert.equal(t2.period.start,t1.period.end);
+ assert.deepEqual(t2.rows.map(r=>r.name).sort(),['AGENT FICTIF next','AGENT FICTIF t2']);
+ // Even a later import of a 2025 file cannot change the authorised initial start.
+ const older=meetingDoc('older','2025-12-02','exe',[uniqueEvent('older')]);
+ const replay=calculateQuarterlyReport([older,...docs],2026,1,'all');
+ assert.equal(replay.period.start,'2026-01-01');
+ assert.deepEqual(replay.rows,t1.rows);
+ assert.equal(resolveQuarterlyPeriod(docs,2026,1,'all','2025-12-02').start,'2026-01-01');
+ assert.throws(()=>resolveQuarterlyPeriod(docs.slice(0,2),2026,1,'all'),/Aucune date/);
 });

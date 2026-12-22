@@ -93,6 +93,8 @@ const nextDay=(date:string)=>{
 };
 const validMeetingDate=(date:string)=>/^\d{4}-\d{2}-\d{2}$/.test(date)&&
  Number.isFinite(+new Date(date+'T12:00:00Z'))&&new Date(date+'T12:00:00Z').toISOString().slice(0,10)===date;
+// The first global report begins on 1 January 2026; no earlier closing is required.
+export const isInitialGlobalQuarter=(year:number,quarter:number)=>year===2026&&quarter===1;
 export function resolveQuarterlyPeriod(documents:readonly MeetingMeta[],year:number,quarter:number,scope:QuarterlyScope='cadres',manualPreviousClosing=''):QuarterlyPeriod{
  const bounds=quarterBounds(year,quarter);
  if(scope!=='all')return {...bounds,warnings:[]};
@@ -106,6 +108,10 @@ export function resolveQuarterlyPeriod(documents:readonly MeetingMeta[],year:num
  const closing=current.at(-1);
  if(!closing)throw Error('Aucune date de CSP EXE MAÎTRISE active pour T'+quarter+' '+year+' : identifier son ODJ ou RD dans la liste des documents EXE MAÎTRISE, ou l’importer s’il manque.');
  const warnings:string[]=[];
+ if(isInitialGlobalQuarter(year,quarter)){
+  if(current.length>1)warnings.push('Plusieurs séances EXE MAÎTRISE sur le trimestre : la dernière date active ('+closing+') est retenue comme clôture.');
+  return {start:'2026-01-01',end:nextDay(closing),closing,warnings};
+ }
  let previousClosing=former.at(-1);
  if(!previousClosing){
   if(!validMeetingDate(manualPreviousClosing)||manualPreviousClosing<previous.start||manualPreviousClosing>=previous.end)
