@@ -2,25 +2,107 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {defaultMovementColumns,getMovementColumns,optionalMovementColumns,type OptionalMovementColumn} from '../lib/csp-quarterly-columns';
 import {ChevronRight,Download,RefreshCw,FileText} from 'lucide-react';
-import {calculateQuarterlyReport,isQuarterlySource,matchesQuarterlyScope,isMeetingInPeriod,resolveQuarterlyPeriod,quarterlyScopeLabels,quarterlyScopeTitles,kindLabels} from '../lib/csp-quarterly-report';
+import {calculateQuarterlyReport,isQuarterlySource,matchesQuarterlyScope,isMeetingInPeriod,resolveQuarterlyPeriod,quarterlyScopeLabels,quarterlyScopeTitles,kindLabels,quarterlyDocumentScope,isCadresDocument,withExeMaitriseChoice,cleanExeMaitriseChoices,setExeMaitriseChoice,quarterBounds} from '../lib/csp-quarterly-report';
 import {enrichQuarterlyAnnotations,recoverQuarterlyAnnotationsFromPages} from '../lib/csp-quarterly-annotations';
 import {annotationForCspKind} from '../lib/csp-annotation-rules.ts';
 import {needsRDNominationAptitude,recoverRDNominationAptitudes} from '../lib/csp-quarterly-aptitude.ts';
-import type {QuarterlyDocument,QuarterlyReport,QuarterlyEvent,QuarterlyScope} from '../lib/csp-quarterly-report';
-type ImportMeta={id:string;name:string;date:string;status:string;documentType:'cr'|'rd';perEventValidation?:boolean;automaticallyValidated?:boolean;unreadPages?:number};
+import type {QuarterlyDocument,QuarterlyReport,QuarterlyEvent,QuarterlyScope,ExeMaitriseChoices} from '../lib/csp-quarterly-report';
+type ImportMeta={id:string;name:string;date:string;status:string;documentType:'cr'|'rd';exeMaitriseOverride?:boolean;perEventValidation?:boolean;automaticallyValidated?:boolean;unreadPages?:number};
 type AnnotationCacheEntry={events:QuarterlyEvent[];fallback:QuarterlyEvent[];motifPages:number[];observationPages:number[]};
 const printedMotif=(value:string)=>/^\s*MOTIFS?(?:\s|$)/i.test(value);
 const printedObservation=(value:string)=>/^\s*(?:OBSERVATIONS?|COMMENTAIRES?|REMARQUES?)(?:\s|$)/i.test(value);
 const current=new Date();
+const EXE_CHOICES_KEY='socioscope.csp.exe-maitrise.choices.v1';
+const EMPTY_CHOICES:ExeMaitriseChoices={};
+function initialChoices(){
+ try{return cleanExeMaitriseChoices(JSON.parse(localStorage.getItem(EXE_CHOICES_KEY)||'{}'));}
+ catch{return {};}
+}
+async function loadCspImports(){
+ const response=await fetch('/api/csp',{cache:'no-store'});
+ const body=await response.json();
+ if(!response.ok)throw Error(body.error||'Liste CSP indisponible');
+ return (body.imports||[]) as ImportMeta[];
+}
 export default function CspQuarterlyReport({revision=0}:{revision?:number}){
+ const [choices,setChoices]=useState<ExeMaitriseChoices>(initialChoices);
+ const [storageError,setStorageError]=useState(false);
+ const saveChoices=(next:ExeMaitriseChoices)=>{
+  setChoices(next);
+  try{localStorage.setItem(EXE_CHOICES_KEY,JSON.stringify(next));setStorageError(false);}
+  catch{setStorageError(true);}
+ };
  return <details className="document-folder" aria-label="Compte rendu de CSP">
   <summary><ChevronRight size={16} className="folder-chevron"/><FileText size={20}/><strong>Compte rendu de CSP</strong></summary>
   <div className="document-folder-content">
-   {(['cadres','exe-maitrise','all'] as const).map(scope=><QuarterlyGenerator key={scope} scope={scope} revision={revision}/>)}
+   <ExeMaitrisePicker revision={revision} choices={choices} onChange={saveChoices} storageError={storageError}/>
+   {(['cadres','exe-maitrise','all'] as const).map(scope=><QuarterlyGenerator key={scope} scope={scope} revision={revision} choices={scope==='cadres'?EMPTY_CHOICES:choices}/>)}
   </div>
  </details>;
 }
-function QuarterlyGenerator({revision,scope}:{revision:number;scope:QuarterlyScope}){
+function ExeMaitrisePicker({revision,choices,onChange,storageError}:{revision:number;choices:ExeMaitriseChoices;onChange:(next:ExeMaitriseChoices)=>void;storageError:boolean}){
+ const [open,setOpen]=useState(false);
+ const [imports,setImports]=useState<ImportMeta[]>([]);
+ const [loading,setLoading]=useState(false);
+ const [error,setError]=useState('');
+ const [yearFilter,setYearFilter]=useState(String(current.getFullYear()));
+ const [quarterFilter,setQuarterFilter]=useState('all');
+ const [search,setSearch]=useState('');
+ const [onlyUnselected,setOnlyUnselected]=useState(false);
+ const eligible=useMemo(()=>imports.filter(d=>['review','validated'].includes(d.status)&&!isCadresDocument(d.name)).sort((a,b)=>b.date.localeCompare(a.date)||a.documentType.localeCompare(b.documentType)||a.name.localeCompare(b.name,'fr')),[imports]);
+ const years=[...new Set(eligible.map(d=>d.date.slice(0,4)))].sort().reverse();
+ const selected=(d:ImportMeta)=>quarterlyDocumentScope(withExeMaitriseChoice(d,choices))==='exe-maitrise';
+ const filtered=eligible.filter(d=>(yearFilter==='all'||d.date.startsWith(yearFilter+'-'))&&
+  (quarterFilter==='all'||Math.ceil(Number(d.date.slice(5,7))/3)===Number(quarterFilter))&&
+  (!onlyUnselected||!selected(d))&&(!search.trim()||(d.name+' '+d.date+' '+d.date.split('-').reverse().join('/')+' '+(d.documentType==='cr'?'ODJ':'RD')).toLocaleLowerCase('fr').includes(search.trim().toLocaleLowerCase('fr'))));
+ const groups=[...new Set(filtered.map(d=>d.date))].map(date=>({date,docs:filtered.filter(d=>d.date===date)}));
+ async function refresh(){
+  setLoading(true);setError('');
+  try{
+   const next=await loadCspImports();
+   setImports(next);
+   setYearFilter(prior=>prior!=='all'&&!next.some(d=>d.date.startsWith(prior+'-')&&!isCadresDocument(d.name)&&['review','validated'].includes(d.status))?'all':prior);
+  }catch(ex){setError(ex instanceof Error?ex.message:'Impossible de récupérer les documents CSP.');}
+  finally{setLoading(false);}
+ }
+ useEffect(()=>{if(open)void refresh();},[revision,open]);
+ return <section aria-label="Identifier les documents EXE MAÎTRISE" style={{marginBottom:14}}>
+  <button type="button" className="btn" aria-expanded={open} onClick={()=>setOpen(v=>!v)}><FileText size={16}/>{open?'Masquer la liste':'Identifier les documents EXE MAÎTRISE'}</button>
+  {open&&<div className="panel" style={{padding:14,marginTop:10}}>
+   <h3>Documents CSP EXE MAÎTRISE</h3>
+   <p style={{margin:'8px 0 14px'}}>Cochez les ODJ et RD relevant de l’EXE/MAÎTRISE, même si leur intitulé est différent. Les choix sont communs aux deux compte rendus et mémorisés dans ce navigateur. Les CSP cadres reconnues et les documents désactivés ne sont pas proposés.</p>
+   <div className="analysis-options">
+    <label>Année<select aria-label="Année des documents EXE MAÎTRISE" value={yearFilter} onChange={e=>setYearFilter(e.target.value)}><option value="all">Toutes</option>{years.map(y=><option key={y} value={y}>{y}</option>)}</select></label>
+    <label>Trimestre<select aria-label="Trimestre des documents EXE MAÎTRISE" value={quarterFilter} onChange={e=>setQuarterFilter(e.target.value)}><option value="all">Tous</option>{[1,2,3,4].map(q=><option key={q} value={q}>T{q}</option>)}</select></label>
+    <label>Rechercher un document<input type="text" value={search} placeholder="Intitulé ou date" onChange={e=>setSearch(e.target.value)}/></label>
+    <button type="button" className="btn" disabled={loading} onClick={()=>void refresh()}><RefreshCw size={15}/>Actualiser la liste</button>
+   </div>
+   <label style={{display:'flex',alignItems:'center',gap:8,marginBottom:12}}><input type="checkbox" checked={onlyUnselected} onChange={e=>setOnlyUnselected(e.target.checked)} style={{margin:0}}/>Afficher uniquement les documents non sélectionnés</label>
+   {storageError&&<p role="alert" className="notice">Le navigateur n’a pas pu mémoriser les choix. Ils restent utilisables jusqu’à la fermeture de cette page.</p>}
+   {error&&<p role="alert" className="notice">{error}</p>}
+   {loading?<p role="status">Chargement des documents CSP…</p>:!error&&<>
+    <p role="status" style={{marginBottom:12}}><b>{eligible.filter(selected).length}</b> document(s) EXE MAÎTRISE identifié(s) au total · {filtered.length} document(s) affiché(s)</p>
+    {!groups.length&&<p>Aucun document correspondant à ces filtres.</p>}
+    <div style={{maxHeight:420,overflowY:'auto',display:'grid',gap:8}}>
+     {groups.map(g=><div key={g.date} style={{border:'1px solid var(--border)',borderRadius:8,padding:10,minWidth:0}}>
+      <strong>{g.date.split('-').reverse().join('/')}</strong>
+      {g.docs.map(d=>{
+       const isSelected=selected(d),manual=Object.hasOwn(choices,d.id);
+       return <label key={d.id} style={{display:'flex',alignItems:'flex-start',gap:9,padding:'10px 0',borderTop:'1px solid var(--border)',marginTop:5,minWidth:0,cursor:'pointer'}}>
+        <input type="checkbox" checked={isSelected} onChange={e=>onChange(setExeMaitriseChoice(choices,d,e.target.checked))} style={{marginTop:2,flexShrink:0}}/>
+        <span style={{minWidth:0,overflowWrap:'anywhere'}}><b>{d.documentType==='cr'?'ODJ':'RD'}</b> · {d.name}
+         <small style={{display:'block',marginTop:5}}>{isSelected?(manual?'Sélection manuelle':'Identification automatique'):(manual?'Exclu manuellement':'Non identifié')} · {d.status==='validated'?'Validé':'En vérification'}</small>
+        </span>
+       </label>;
+      })}
+     </div>)}
+    </div>
+   </>}
+   <button type="button" className="btn primary" style={{marginTop:14}} onClick={()=>setOpen(false)}>Terminer</button>
+  </div>}
+ </section>;
+}
+function QuarterlyGenerator({revision,scope,choices}:{revision:number;scope:QuarterlyScope;choices:ExeMaitriseChoices}){
  const scopeLabel=quarterlyScopeLabels[scope],title=quarterlyScopeTitles[scope];
  const [manualPreviousClosing,setManualPreviousClosing]=useState('');
  const [year,setYear]=useState(current.getFullYear());
@@ -35,24 +117,23 @@ function QuarterlyGenerator({revision,scope}:{revision:number;scope:QuarterlySco
  const annotationCache=useRef(new Map<string,AnnotationCacheEntry>());
  const aptitudeCache=useRef(new Map<string,QuarterlyEvent[]>());
  const [loadRevision,setLoadRevision]=useState(0);
+ const generation=useRef(0);
  useEffect(()=>{annotationCache.current.clear();aptitudeCache.current.clear();},[revision]);
- useEffect(()=>{setReport(null);setError('');setAnnotationWarnings([]);},[year,quarter,revision,manualPreviousClosing]);
+ useEffect(()=>{generation.current++;setReport(null);setError('');setAnnotationWarnings([]);},[year,quarter,revision,manualPreviousClosing,choices]);
  const grouped=useMemo(()=>Object.entries(kindLabels).map(([kind,label])=>({
   kind,label,count:report?.rows.filter(r=>r.kind===kind).length||0
  })).filter(x=>x.count),[report]);
  async function prepare(){
+  const request=++generation.current;
   setBusy(true);setError('');setReport(null);setAnnotationStatus('');setAnnotationWarnings([]);
   try{
-   const listing=await fetch('/api/csp',{cache:'no-store'});
-   const body=await listing.json();
-   if(!listing.ok)throw Error(body.error||'Liste CSP indisponible');
-   const imports=(body.imports||[]) as ImportMeta[];
+   const imports=(await loadCspImports()).map(d=>withExeMaitriseChoice(d,choices));
    const period=resolveQuarterlyPeriod(imports,year,quarter,scope,manualPreviousClosing);
    const metas=imports
     .filter(m=>isQuarterlySource(m,scope)&&isMeetingInPeriod(m.date,period))
     .sort((a,b)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name,'fr'));
    const older=imports
-    .filter(m=>matchesQuarterlyScope(m.name,scope)&&m.date<period.start&&m.status==='validated')
+    .filter(m=>matchesQuarterlyScope(m,scope)&&m.date<period.start&&m.status==='validated')
     .sort((a,b)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name,'fr'));
    if(metas.length>45)throw Error('Trop de documents pour ce trimestre : traitement interrompu par sécurité.');
    if(older.length>(scope==='all'?250:150))throw Error('Historique CSP trop volumineux pour contrôler les mouvements déjà publiés.');
@@ -141,13 +222,20 @@ function QuarterlyGenerator({revision,scope}:{revision:number;scope:QuarterlySco
        (ex instanceof Error?ex.message:'lecture impossible')+'.');
      }
     }
-    docs.push({id:fresh.id,name:fresh.name,date:fresh.date,status:fresh.status,
+    docs.push({id:fresh.id,name:fresh.name,date:fresh.date,status:fresh.status,exeMaitriseOverride:meta.exeMaitriseOverride,
       documentType:fresh.documentType,perEventValidation:!!fresh.perEventValidation,
       automaticallyValidated:fresh.automaticallyValidated===true,unreadPages:fresh.unreadPages,events});
    }
    const nextReport=calculateQuarterlyReport(docs,year,quarter,scope,period);
-   setReport(nextReport);setAnnotationWarnings(readWarnings);setLoadRevision(v=>v+1);
-  }catch(ex){setError(ex instanceof Error?ex.message:'Impossible de préparer le compte rendu.');}
+   if(scope!=='cadres'){
+    const civil=quarterBounds(year,quarter);
+    const previous=quarterBounds(quarter===1?year-1:year,quarter===1?4:quarter-1);
+    const unclassified=imports.filter(d=>['review','validated'].includes(d.status)&&!quarterlyDocumentScope(d)&&d.exeMaitriseOverride!==false&&
+     d.date>=(scope==='all'?previous.start:civil.start)&&d.date<civil.end);
+    if(unclassified.length)nextReport.alerts.unshift(unclassified.length+' document(s) CSP non identifié(s) sur la période de référence. Vérifiez la liste des documents EXE MAÎTRISE pour éviter des omissions.');
+   }
+   if(request===generation.current){setReport(nextReport);setAnnotationWarnings(readWarnings);setLoadRevision(v=>v+1);}
+  }catch(ex){if(request===generation.current)setError(ex instanceof Error?ex.message:'Impossible de préparer le compte rendu.');}
   finally{setBusy(false);setAnnotationStatus('');}
  }
  async function exportPpt(){
@@ -163,6 +251,7 @@ function QuarterlyGenerator({revision,scope}:{revision:number;scope:QuarterlySco
   <summary><ChevronRight size={16} className="folder-chevron"/><FileText size={20}/><strong>{title}</strong><span className="badge">Afficher le générateur</span></summary>
   <div className="document-folder-content">
    <p style={{marginBottom:14}}>Générer un PowerPoint {scope==='cadres'?'de la CSP cadres (Métiers de la PI et de la DOAAT)':scope==='exe-maitrise'?'de la CSP EXE MAÎTRISE':'des CSP EXE MAÎTRISE et cadres'}, avec une ligne par mouvement et de vrais tableaux modifiables. Aucune incidence sur les validations CSP.</p>
+   {scope!=='cadres'&&<p style={{marginBottom:14}}>Si un document n’est pas reconnu, utilisez « Identifier les documents EXE MAÎTRISE » au-dessus des trois générateurs.</p>}
    <details className="document-folder" style={{margin:'0 0 14px'}}>
     <summary><ChevronRight size={16} className="folder-chevron"/><FileText size={18}/><strong>Règles de création du compte rendu</strong><span className="badge">En savoir plus</span></summary>
     <div className="document-folder-content">
@@ -195,7 +284,7 @@ function QuarterlyGenerator({revision,scope}:{revision:number;scope:QuarterlySco
     <RefreshCw size={15}/> {busy?'Traitement en cours…':'Préparer le compte rendu'}
    </button>
   </div>
-  {scope==='all'&&<p className="filter-note">La dernière date de séance EXE MAÎTRISE active de chaque trimestre civil détermine sa clôture. Les CSP cadres du jour de clôture sont incluses ; celles du lendemain et suivantes relèvent du trimestre suivant.</p>}
+  {scope==='all'&&<p className="filter-note">La dernière date de séance EXE MAÎTRISE active (identification automatique ou sélection manuelle) de chaque trimestre civil détermine sa clôture. Les CSP cadres du jour de clôture sont incluses ; celles du lendemain et suivantes relèvent du trimestre suivant.</p>}
   {report?.period.previousClosing&&report.period.closing&&<p className="notice" role="status"><b>Période réelle :</b> après le {report.period.previousClosing.split('-').reverse().join('/')} (exclu) jusqu’au {report.period.closing.split('-').reverse().join('/')} (inclus).</p>}
   <fieldset disabled={busy} style={{margin:'16px 0',padding:16,border:'1px solid #ddd',borderRadius:8}}>
    <legend>Options de présentation du compte rendu</legend>

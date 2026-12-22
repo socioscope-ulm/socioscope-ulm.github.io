@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calculateQuarterlyReport,resolveQuarterlyPeriod,type QuarterlyDocument,type QuarterlyEvent} from '../src/lib/csp-quarterly-report.ts';
+import {calculateQuarterlyReport,resolveQuarterlyPeriod,withExeMaitriseChoice,setExeMaitriseChoice,cleanExeMaitriseChoices,quarterlyDocumentScope,type QuarterlyDocument,type QuarterlyEvent} from '../src/lib/csp-quarterly-report.ts';
 const ev=(change:Partial<QuarterlyEvent>={}):QuarterlyEvent=>({
  id:'one',name:'AGENT TEST',agentId:'TEST-1',kind:'nomination',selected:true,approved:true,effective:'2026-03-01',
  recordedBefore:{gf:12,nr:210},recordedAfter:{gf:13,nr:220},...change
@@ -631,4 +631,54 @@ test('CR global : une décision identique et complètement documentée dans deux
  const r=calculateQuarterlyReport(docs,2026,1,'all');
  assert.equal(r.rows.length,2);
  assert.deepEqual(r.rows.map(x=>x.nrAfter).sort(),['190','200']);
+});
+
+test('Classification manuelle EXE MAÎTRISE : choix par identifiant, indépendant du nom du document',()=>{
+ const original=meetingDoc('exe-special','2026-03-07','exe',[],{name:'Ordre du jour – réunion trimestrielle.pdf'});
+ const sameName={...original,id:'autre-reunion'};
+ const recognised=meetingDoc('auto','2026-03-07','exe');
+ const cadres=meetingDoc('cadres','2026-03-07','cadres');
+ let choices=setExeMaitriseChoice({},original,true);
+ assert.deepEqual(choices,{'exe-special':true});
+ assert.equal(quarterlyDocumentScope(withExeMaitriseChoice(original,choices)),'exe-maitrise');
+ assert.equal(quarterlyDocumentScope(withExeMaitriseChoice(sameName,choices)),undefined);
+ assert.equal(quarterlyDocumentScope(original),undefined);
+ choices=setExeMaitriseChoice(choices,recognised,false);
+ assert.equal(quarterlyDocumentScope(withExeMaitriseChoice(recognised,choices)),undefined);
+ choices=setExeMaitriseChoice(choices,recognised,true);
+ assert.equal(quarterlyDocumentScope(withExeMaitriseChoice(recognised,choices)),'exe-maitrise');
+ assert.ok(!Object.hasOwn(choices,recognised.id));
+ assert.equal(setExeMaitriseChoice(choices,cadres,true),choices);
+ assert.equal(quarterlyDocumentScope(withExeMaitriseChoice(cadres,{cadres:true})),'cadres');
+ assert.deepEqual(setExeMaitriseChoice(choices,original,false),{});
+ assert.deepEqual(cleanExeMaitriseChoices({'test-a':true,'test-b':false,broken:0,wrong:'true'}),{'test-a':true,'test-b':false});
+ assert.deepEqual(cleanExeMaitriseChoices(null),{});
+});
+
+test('Documents manuellement sélectionnés : ODJ/RD rapprochés, clôture réelle et historique partagé entre les deux rapports',()=>{
+ const event=uniqueEvent('same',{kind:'avancement',effective:'2026-01-01',gfBefore:8,gfAfter:8,nrBefore:100,nrAfter:105,nrSteps:1});
+ const prior=meetingDoc('prior-manual','2025-12-05','exe',[event],{name:'Relevé de décisions annuel.pdf',documentType:'rd'});
+ const odj=meetingDoc('odj-manual','2026-03-07','exe',[uniqueEvent('new')],{name:'Ordre du jour – séance du trimestre.pdf',status:'review'});
+ const rd={...odj,id:'rd-manual',name:'Décisions – séance du trimestre.pdf',documentType:'rd' as const,status:'validated'};
+ const late=meetingDoc('extra','2026-03-28','exe',[uniqueEvent('outside')]);
+ const repeated=meetingDoc('repeat','2026-01-13','cadres',[{...event,id:'repeat'}]);
+ const sameDay=meetingDoc('cadres-same','2026-03-07','cadres',[uniqueEvent('cadres')]);
+ const disabled={...late,id:'disabled-manual',name:'Document désactivé.pdf',status:'disabled:validated'};
+ const choices=cleanExeMaitriseChoices({'prior-manual':true,'odj-manual':true,'rd-manual':true,extra:false,'disabled-manual':true});
+ const docs=[prior,odj,rd,late,repeated,sameDay,disabled].map(d=>withExeMaitriseChoice(d,choices));
+ const exe=calculateQuarterlyReport(docs,2026,1,'exe-maitrise');
+ assert.deepEqual(exe.sources.map(s=>s.id),['odj-manual','rd-manual']);
+ assert.equal(exe.rows.length,1);
+ assert.equal(exe.pendingDocuments,0);
+ assert.equal(exe.sources[0].confirmedByRDForReport,true);
+ assert.ok(exe.sources.every(s=>s.family==='exe-maitrise'));
+ const all=calculateQuarterlyReport(docs,2026,1,'all');
+ assert.equal(all.period.previousClosing,'2025-12-05');
+ assert.equal(all.period.closing,'2026-03-07');
+ assert.deepEqual(all.rows.map(r=>r.name).sort(),['AGENT FICTIF cadres','AGENT FICTIF new']);
+ assert.equal(all.previouslyReported.length,1);
+ assert.equal(all.previouslyReported[0].originalDocument,prior.name);
+ assert.ok(!all.alerts.some(a=>a.includes('CSP EXE MAÎTRISE enregistrés')&&a.includes('non associé')));
+ assert.ok(all.alerts.some(a=>a.includes('CSP cadres enregistrés')&&a.includes('RD non associé')));
+ assert.equal(calculateQuarterlyReport(docs,2026,1).sources.length,2);
 });

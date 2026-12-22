@@ -14,9 +14,10 @@ export type QuarterlyEvent = {
 };
 export type QuarterlyDocument = {
  id:string; name:string; date:string; status:string; documentType:'cr'|'rd';
+ exeMaitriseOverride?:boolean;
  perEventValidation?:boolean; automaticallyValidated?:boolean; unreadPages?:number; events:QuarterlyEvent[];
 };
-export type QuarterlySource = {id:string;ref:string;name:string;date:string;type:'ODJ'|'RD';status:string;automaticallyValidated?:boolean;confirmedByRDForReport?:boolean};
+export type QuarterlySource = {id:string;ref:string;name:string;date:string;type:'ODJ'|'RD';status:string;family:QuarterlyFamily;automaticallyValidated?:boolean;confirmedByRDForReport?:boolean};
 export type QuarterlyRow = {
  id:string; name:string; kind:string; meeting:string; effective:string;
  agency:string; job:string; movementReason:string; observations:string; aptitude:string; gfBefore:string; gfAfter:string;
@@ -54,15 +55,39 @@ export function isExeMaitriseDocument(name:string){
  return !isCadresDocument(name)&&(/\bMETIERS D APPUI INDUSTRIELS? A LA PRODUCTION\b/.test(title)||
   /\bCSP (?:DES? )?(?:EXE|EXECUTION)(?: ET)? MAITRISE\b/.test(title));
 }
-export function quarterlyDocumentScope(name:string):Exclude<QuarterlyScope,'all'>|undefined{
- return isCadresDocument(name)?'cadres':isExeMaitriseDocument(name)?'exe-maitrise':undefined;
+export type QuarterlyFamily=Exclude<QuarterlyScope,'all'>;
+export type ExeMaitriseChoices=Record<string,boolean>;
+type ClassifiedDocument={name:string;exeMaitriseOverride?:boolean};
+// A manual classification refers to the document ID, never its title alone.
+// Recognised cadres are protected; other documents may be included or excluded.
+export function quarterlyDocumentScope(document:string|ClassifiedDocument):QuarterlyFamily|undefined{
+ const name=typeof document==='string'?document:document.name;
+ if(isCadresDocument(name))return 'cadres';
+ if(typeof document!=='string'&&typeof document.exeMaitriseOverride==='boolean')
+  return document.exeMaitriseOverride?'exe-maitrise':undefined;
+ return isExeMaitriseDocument(name)?'exe-maitrise':undefined;
 }
-export function matchesQuarterlyScope(name:string,scope:QuarterlyScope){
- const family=quarterlyDocumentScope(name);
+export function matchesQuarterlyScope(document:string|ClassifiedDocument,scope:QuarterlyScope){
+ const family=quarterlyDocumentScope(document);
  return !!family&&(scope==='all'||family===scope);
 }
+export function cleanExeMaitriseChoices(value:unknown):ExeMaitriseChoices{
+ if(!value||typeof value!=='object'||Array.isArray(value))return {};
+ return Object.fromEntries(Object.entries(value).filter(([id,selected])=>id.length>0&&id.length<=200&&typeof selected==='boolean'));
+}
+export function withExeMaitriseChoice<T extends ClassifiedDocument&{id:string}>(doc:T,choices:ExeMaitriseChoices):T{
+ return {...doc,exeMaitriseOverride:Object.hasOwn(choices,doc.id)?choices[doc.id]:undefined};
+}
+export function setExeMaitriseChoice(choices:ExeMaitriseChoices,doc:ClassifiedDocument&{id:string},selected:boolean):ExeMaitriseChoices{
+ if(isCadresDocument(doc.name))return choices;
+ const next={...choices};
+ // Store only overrides; selecting the automatically detected value restores default behaviour.
+ if(selected===isExeMaitriseDocument(doc.name))delete next[doc.id];
+ else next[doc.id]=selected;
+ return next;
+}
 export type QuarterlyPeriod={start:string;end:string;previousClosing?:string;closing?:string;warnings:string[]};
-type MeetingMeta=Pick<QuarterlyDocument,'name'|'date'|'status'>;
+type MeetingMeta=Pick<QuarterlyDocument,'name'|'date'|'status'|'exeMaitriseOverride'>;
 const nextDay=(date:string)=>{
  const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+1);return d.toISOString().slice(0,10);
 };
@@ -74,17 +99,17 @@ export function resolveQuarterlyPeriod(documents:readonly MeetingMeta[],year:num
  const previous=quarterBounds(quarter===1?year-1:year,quarter===1?4:quarter-1);
  // Only an active ODJ/RD from an EXE/MAÎTRISE meeting can define a boundary.
  // Deduplicate ODJ/RD and successive versions by the actual meeting date.
- const dates=[...new Set(documents.filter(d=>isExeMaitriseDocument(d.name)&&
+ const dates=[...new Set(documents.filter(d=>quarterlyDocumentScope(d)==='exe-maitrise'&&
   ['review','validated'].includes(d.status)&&validMeetingDate(d.date)).map(d=>d.date))].sort();
  const former=dates.filter(d=>d>=previous.start&&d<previous.end);
  const current=dates.filter(d=>d>=bounds.start&&d<bounds.end);
  const closing=current.at(-1);
- if(!closing)throw Error('Aucune date de CSP EXE MAÎTRISE active pour T'+quarter+' '+year+' : importer son ODJ ou RD avant de préparer le compte rendu global.');
+ if(!closing)throw Error('Aucune date de CSP EXE MAÎTRISE active pour T'+quarter+' '+year+' : identifier son ODJ ou RD dans la liste des documents EXE MAÎTRISE, ou l’importer s’il manque.');
  const warnings:string[]=[];
  let previousClosing=former.at(-1);
  if(!previousClosing){
   if(!validMeetingDate(manualPreviousClosing)||manualPreviousClosing<previous.start||manualPreviousClosing>=previous.end)
-   throw Error('Date de clôture EXE MAÎTRISE du trimestre précédent introuvable. Importer son ODJ/RD ou renseigner sa date de séance réelle dans le champ prévu.');
+   throw Error('Date de clôture EXE MAÎTRISE du trimestre précédent introuvable. Identifier son ODJ/RD dans la liste, l’importer ou renseigner sa date réelle.');
   previousClosing=manualPreviousClosing;
   warnings.push('Date de clôture EXE MAÎTRISE précédente saisie manuellement : '+previousClosing+'. Aucun document actif de cette séance ne figure dans les imports.');
  }
@@ -95,7 +120,7 @@ export function resolveQuarterlyPeriod(documents:readonly MeetingMeta[],year:num
 export function isQuarterlySource(d:MeetingMeta,scope:QuarterlyScope){
  // Preserve the historical cadres generator's display of disabled sources;
  // new reports use active documents exclusively.
- return matchesQuarterlyScope(d.name,scope)&&(scope==='cadres'||['review','validated'].includes(d.status));
+ return matchesQuarterlyScope(d,scope)&&(scope==='cadres'||['review','validated'].includes(d.status));
 }
 export function isMeetingInPeriod(date:string,period:QuarterlyPeriod){
  return date>=period.start&&date<period.end;
@@ -138,7 +163,7 @@ const sameNomination=(a:QuarterlyEvent,b:QuarterlyEvent)=>a.kind==='nomination'&
 // one effective date and one consistent award; never merge two ODJ or two RDs.
 function shiftedAdvancement(odj:Item,rd:Item){
  if(odj.doc.documentType!=='cr'||rd.doc.documentType!=='rd'||
-  odj.doc.date!==rd.doc.date||quarterlyDocumentScope(odj.doc.name)!==quarterlyDocumentScope(rd.doc.name)||odj.e.kind!=='avancement'||rd.e.kind!=='avancement'||
+  odj.doc.date!==rd.doc.date||quarterlyDocumentScope(odj.doc)!==quarterlyDocumentScope(rd.doc)||odj.e.kind!=='avancement'||rd.e.kind!=='avancement'||
   odj.e.effective!==rd.e.effective||
   norm(odj.e.agentId||odj.e.name)!==norm(rd.e.agentId||rd.e.name))return false;
  const stepOdj=nrGain(odj.e),stepRd=nrGain(rd.e);
@@ -162,7 +187,7 @@ function compatible(g:Group,item:Item){
   if(old.doc.date!==item.doc.date)return false;
   // Same-day sessions of distinct colleges are not an ODJ/RD pair. Merge
   // a genuinely mirrored decision only if the entire GF/NR transition agrees.
-  if(quarterlyDocumentScope(old.doc.name)!==quarterlyDocumentScope(item.doc.name)&&
+  if(quarterlyDocumentScope(old.doc)!==quarterlyDocumentScope(item.doc)&&
    !(['gfBefore','gfAfter','nrBefore','nrAfter'] as const).every(k=>
     filled(numeric(a,k))&&numeric(a,k)===numeric(e,k)))return false;
   if(a.reference&&e.reference&&norm(a.reference)!==norm(e.reference))return false;
@@ -182,7 +207,7 @@ function toRow(g:Group):QuarterlyRow{
  const first=priority[0].e;
  const shifted=g.items.flatMap(a=>g.items.map(b=>({a,b}))).find(({a,b})=>shiftedAdvancement(a,b));
  const confirmation=g.items.find(x=>x.doc.documentType==='rd'&&gfConstant(x.e));
- const odjEvidence=confirmation?g.items.find(x=>x.doc.documentType==='cr'&&quarterlyDocumentScope(x.doc.name)===quarterlyDocumentScope(confirmation.doc.name)&&sameNomination(x.e,confirmation.e)&&
+ const odjEvidence=confirmation?g.items.find(x=>x.doc.documentType==='cr'&&quarterlyDocumentScope(x.doc)===quarterlyDocumentScope(confirmation.doc)&&sameNomination(x.e,confirmation.e)&&
   filled(numeric(x.e,'gfBefore'))&&filled(numeric(x.e,'nrBefore'))&&
   (!filled(numeric(x.e,'gfAfter'))||numeric(x.e,'gfAfter')===numeric(x.e,'gfBefore'))&&
   (!filled(numeric(x.e,'nrAfter'))||numeric(x.e,'nrAfter')===numeric(x.e,'nrBefore'))):undefined;
@@ -377,14 +402,14 @@ export function calculateQuarterlyReport(documents:QuarterlyDocument[],year:numb
   };
   return original.every(event=>{
    if(event.extractionIssue||!event.effective)return false;
-   const matches=docs.filter(rd=>rd.documentType==='rd'&&rd.date===d.date&&quarterlyDocumentScope(rd.name)===quarterlyDocumentScope(d.name)&&rd.status==='validated')
+   const matches=docs.filter(rd=>rd.documentType==='rd'&&rd.date===d.date&&quarterlyDocumentScope(rd)===quarterlyDocumentScope(d)&&rd.status==='validated')
     .flatMap(rd=>(rd.events||[]).filter(e=>isValidatedMovement(rd,e)&&compatiblePair(event,e)));
    // A second identical RD is ambiguous, not permission to conceal an alert.
    return matches.length===1;
   });
  };
  const sources=docs.map((d,i)=>({id:d.id,ref:'D'+String(i+1).padStart(2,'0'),
-  name:d.name,date:d.date,type:d.documentType==='cr'?'ODJ' as const:'RD' as const,
+  name:d.name,date:d.date,family:quarterlyDocumentScope(d)!,type:d.documentType==='cr'?'ODJ' as const:'RD' as const,
   status:d.status,automaticallyValidated:completedAutomatically(d),
   confirmedByRDForReport:!completedAutomatically(d)&&reportRDConfirmation(d)}));
  const groups:Group[]=[];const candidates=new Map<string,QuarterlyCandidate>();const alerts:string[]=[...period.warnings];
@@ -394,7 +419,7 @@ export function calculateQuarterlyReport(documents:QuarterlyDocument[],year:numb
    if(!e.selected)continue;
    if(e.candidacy){
     if(!(e.nonRetained||e.nonRetainedByRD))continue;
-    const key=norm(e.agentId||e.name)+'|'+norm(e.reference||e.job)+'|'+doc.date+'|'+quarterlyDocumentScope(doc.name);
+    const key=norm(e.agentId||e.name)+'|'+norm(e.reference||e.job)+'|'+doc.date+'|'+quarterlyDocumentScope(doc);
     if(!candidates.has(key))candidates.set(key,{id:key,name:e.name,meeting:doc.date,agency:e.agency||'—',
      job:e.job||'',reference:e.reference||'',source:ref+' p.'+(e.page||'?'),
      reason:typeof e.nonRetainedByRD==='object'&&e.nonRetainedByRD!==null&&(e.nonRetainedByRD as {reason?:string}).reason==='unfilled-post'?'Poste non pourvu':'Non retenu'});
@@ -413,7 +438,7 @@ export function calculateQuarterlyReport(documents:QuarterlyDocument[],year:numb
  for(const group of groups){
   const rd=group.items.find(x=>x.doc.documentType==='rd'&&gfConstant(x.e)&&x.e.kind==='nomination');
   if(!rd)continue;
-  const candidates=docs.flatMap((d,i)=>d.documentType==='cr'&&d.date===rd.doc.date&&quarterlyDocumentScope(d.name)===quarterlyDocumentScope(rd.doc.name)&&
+  const candidates=docs.flatMap((d,i)=>d.documentType==='cr'&&d.date===rd.doc.date&&quarterlyDocumentScope(d)===quarterlyDocumentScope(rd.doc)&&
    (d.status==='validated'||d.status==='review'&&d.automaticallyValidated===true)?
    (d.events||[]).filter(e=>e.selected&&!e.nonRetained&&!e.nonRetainedByRD&&sameNomination(e,rd.e)&&
     (d.status==='validated'&&(!d.perEventValidation||e.approved===true)||!!e.acknowledgedByRD||!!e.acknowledgedByDocument))
@@ -423,7 +448,7 @@ export function calculateQuarterlyReport(documents:QuarterlyDocument[],year:numb
  // Compare with validated decisions from preceding CSPs, including CSPs of
  // earlier quarters. This is a read-only export filter, never an agent update.
  // Also avoid repeating one decision in two meetings of this same quarter.
- const olderDocs=documents.filter(d=>matchesQuarterlyScope(d.name,scope)&&d.date<start&&d.status==='validated')
+ const olderDocs=documents.filter(d=>matchesQuarterlyScope(d,scope)&&d.date<start&&d.status==='validated')
   .sort((a,b)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name,'fr'));
  const historical=groupMovements(olderDocs.flatMap(d=>(d.events||[])
   .filter(e=>isValidatedMovement(d,e)).map(e=>({doc:d,ref:'ARCHIVE',e}))));
@@ -461,7 +486,7 @@ export function calculateQuarterlyReport(documents:QuarterlyDocument[],year:numb
     return a===undefined||b===undefined||a===b;
    }));
   };
-  const matches=docs.filter(d=>d.documentType==='cr'&&d.date===meeting&&group.items.some(x=>quarterlyDocumentScope(x.doc.name)===quarterlyDocumentScope(d.name))&&['review','validated'].includes(d.status))
+  const matches=docs.filter(d=>d.documentType==='cr'&&d.date===meeting&&group.items.some(x=>quarterlyDocumentScope(x.doc)===quarterlyDocumentScope(d))&&['review','validated'].includes(d.status))
    .flatMap(d=>(d.events||[]).filter(e=>match(e)&&!!cleanCspPrintedCell(e[field])).map(e=>({e,d})));
   if(matches.length!==1)return row;
   return {...row,[field]:cleanCspPrintedCell(matches[0].e[field])};
@@ -474,11 +499,11 @@ export function calculateQuarterlyReport(documents:QuarterlyDocument[],year:numb
  if(pendingDocuments)alerts.push(pendingDocuments+' document(s) encore en vérification dans le CR : '+pending.map(d=>(d.documentType==='cr'?'ODJ':'RD')+' du '+formatted(d.date)).join(', ')+'. Les décisions déjà confirmées par un RD validé ne sont pas comptées parmi les mouvements à vérifier.');
  const meetings=[...new Set(docs.map(d=>d.date))];
  for(const meeting of meetings){
-  const families=[...new Set(sources.filter(s=>s.date===meeting).map(s=>quarterlyDocumentScope(s.name)))];
+  const families=[...new Set(sources.filter(s=>s.date===meeting).map(s=>s.family))];
   for(const family of families){
-   const xs=sources.filter(s=>s.date===meeting&&quarterlyDocumentScope(s.name)===family);
+   const xs=sources.filter(s=>s.date===meeting&&s.family===family);
    const missing=!xs.some(s=>s.type==='ODJ')?'ODJ':!xs.some(s=>s.type==='RD')?'RD':'';
-   if(missing)alerts.push('Séance du '+formatted(meeting)+' : '+missing+' non associé dans les documents '+quarterlyScopeLabels[family!]+' enregistrés à cette date. Les mouvements déjà validés restent dans le rapport.');
+   if(missing)alerts.push('Séance du '+formatted(meeting)+' : '+missing+' non associé dans les documents '+quarterlyScopeLabels[family]+' enregistrés à cette date. Les mouvements déjà validés restent dans le rapport.');
   }
  }
  const checkCount=rows.filter(r=>!!r.notes).length;
