@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calculateQuarterlyReport,type QuarterlyDocument,type QuarterlyEvent} from '../src/lib/csp-quarterly-report.ts';
+import {calculateQuarterlyReport,resolveQuarterlyPeriod,type QuarterlyDocument,type QuarterlyEvent} from '../src/lib/csp-quarterly-report.ts';
 const ev=(change:Partial<QuarterlyEvent>={}):QuarterlyEvent=>({
  id:'one',name:'AGENT TEST',agentId:'TEST-1',kind:'nomination',selected:true,approved:true,effective:'2026-03-01',
  recordedBefore:{gf:12,nr:210},recordedAfter:{gf:13,nr:220},...change
@@ -525,4 +525,110 @@ test('Observation ODJ réelle dans le même tableau : conserver ses mots',async(
  const report=calculateQuarterlyReport([doc([event])],2026,1);
  const text=getMovementColumns([], 'mutation').find(c=>c.id==='observations')?.value(report.rows[0]);
  assert.equal(text,'Prise de poste le 01/06/2026');
+});
+
+test('EXE / maîtrise : reconnaissance des intitulés et périmètre distinct du rapport cadres',()=>{
+ const exe=doc([ev()],{id:'exe',name:"ODJ-CSP DES METIERS D'APPUI INDUSTRIELS A LA PRODUCTION.pdf"});
+ const rd=doc([ev()],{id:'exe-rd',name:'RD CSP Exécution / Maîtrise.pdf',documentType:'rd'});
+ const cadres=doc([ev({agentId:'CADRE-FICTIF',name:'CADRE FICTIF'})]);
+ const unrelated=doc([ev()],{id:'other',name:'Rapport annuel.pdf'});
+ const disabled=doc([ev()],{id:'disabled',name:'CSP EXE MAITRISE.pdf',status:'disabled:validated'});
+ const r=calculateQuarterlyReport([exe,rd,cadres,unrelated,disabled],2026,1,'exe-maitrise');
+ assert.equal(r.scope,'exe-maitrise');
+ assert.deepEqual(r.sources.map(s=>s.id),['exe','exe-rd']);
+ assert.equal(r.rows.length,1);
+ assert.equal(r.pendingDocuments,0);
+ assert.equal(calculateQuarterlyReport([exe,rd,cadres],2026,1).rows.length,1);
+});
+
+const meetingDoc=(id:string,date:string,family:'exe'|'cadres',events:QuarterlyEvent[]=[],changes:Partial<QuarterlyDocument>={}):QuarterlyDocument=>
+ doc(events,{id,date,name:(family==='exe'?'CSP EXE MAITRISE':'CSP Cadres')+' '+date+'.pdf',...changes});
+const uniqueEvent=(id:string,changes:Partial<QuarterlyEvent>={})=>ev({id,agentId:'FICTIF-'+id,name:'AGENT FICTIF '+id,...changes});
+
+test('CR global : la clôture EXE MAÎTRISE est inclusive, sans chevauchement ni trou entre deux trimestres',()=>{
+ const documents=[
+  meetingDoc('previous','2025-12-10','exe'),
+  meetingDoc('previous-rd','2025-12-10','exe',[],{documentType:'rd'}),
+  meetingDoc('on-previous','2025-12-10','cadres',[uniqueEvent('before')]),
+  meetingDoc('tail','2025-12-11','cadres',[uniqueEvent('tail')]),
+  meetingDoc('january','2026-01-19','cadres',[uniqueEvent('january')]),
+  meetingDoc('close','2026-03-03','exe',[uniqueEvent('close')]),
+  meetingDoc('same-day','2026-03-03','cadres',[uniqueEvent('same-day')]),
+  meetingDoc('after','2026-03-04','cadres',[uniqueEvent('after')]),
+  meetingDoc('next','2026-06-02','exe',[uniqueEvent('next')]),
+  meetingDoc('disabled','2026-03-30','exe',[],{status:'disabled:validated'})
+ ];
+ const t1=calculateQuarterlyReport(documents,2026,1,'all');
+ const t2=calculateQuarterlyReport(documents,2026,2,'all');
+ assert.equal(t1.period.previousClosing,'2025-12-10');
+ assert.equal(t1.period.closing,'2026-03-03');
+ assert.deepEqual(t1.rows.map(r=>r.name).sort(),['AGENT FICTIF close','AGENT FICTIF january','AGENT FICTIF same-day','AGENT FICTIF tail']);
+ assert.equal(t2.period.previousClosing,t1.period.closing);
+ assert.equal(t2.period.start,t1.period.end);
+ assert.deepEqual(t2.rows.map(r=>r.name).sort(),['AGENT FICTIF after','AGENT FICTIF next']);
+ assert.ok(!t1.sources.some(s=>['previous','on-previous','after','disabled'].includes(s.id)));
+});
+
+test('CR global : plusieurs dates actives, RD dupliqués, et date précédente absente',()=>{
+ const docs=[
+  meetingDoc('earlier','2025-12-01','exe'),
+  meetingDoc('previous','2025-12-12','exe'),
+  meetingDoc('early','2026-03-02','exe'),
+  meetingDoc('close','2026-03-11','exe'),
+  meetingDoc('close-rd','2026-03-11','exe',[],{documentType:'rd'}),
+  meetingDoc('disabled','2026-03-28','exe',[],{status:'disabled:review'})
+ ];
+ const p=resolveQuarterlyPeriod(docs,2026,1,'all');
+ assert.equal(p.previousClosing,'2025-12-12');
+ assert.equal(p.closing,'2026-03-11');
+ assert.equal(p.warnings.length,2);
+ assert.throws(()=>resolveQuarterlyPeriod(docs.slice(2),2026,1,'all'),/clôture.*précédent/i);
+ const manual=resolveQuarterlyPeriod(docs.slice(2),2026,1,'all','2025-12-12');
+ assert.equal(manual.start,'2025-12-13');
+ assert.match(manual.warnings[0],/manuellement/);
+ assert.throws(()=>resolveQuarterlyPeriod(docs.slice(2),2026,1,'all','2026-01-01'),/clôture.*précédent/i);
+ assert.throws(()=>resolveQuarterlyPeriod(docs.slice(0,2),2026,1,'all'),/Aucune date/);
+});
+
+test('CR global : rapprochement entre collèges de la même décision antérieure, pas des deux vraies progressions',()=>{
+ const first=uniqueEvent('x',{kind:'avancement',effective:'2026-01-01',gfBefore:8,gfAfter:8,nrBefore:100,nrAfter:105,nrSteps:1});
+ const second={...first,id:'next',nrBefore:105,nrAfter:110};
+ const docs=[
+  meetingDoc('prior','2025-12-02','exe',[first]),
+  meetingDoc('duplicate','2026-01-14','cadres',[{...first,id:'duplicate'}]),
+  meetingDoc('close','2026-03-02','exe',[second])
+ ];
+ const r=calculateQuarterlyReport(docs,2026,1,'all');
+ assert.equal(r.rows.length,1);
+ assert.equal(r.rows[0].nrAfter,'110');
+ assert.equal(r.previouslyReported.length,1);
+ assert.equal(r.previouslyReported[0].originalMeeting,'2025-12-02');
+});
+
+test('CR global : les documents de deux collèges le même jour ne se valident pas mutuellement',()=>{
+ const e=uniqueEvent('x',{kind:'avancement',effective:'2026-03-01'});
+ const docs=[
+  meetingDoc('prior','2025-12-04','exe'),
+  meetingDoc('exe','2026-03-04','exe',[e],{status:'review'}),
+  meetingDoc('cadres-rd','2026-03-04','cadres',[e],{documentType:'rd'})
+ ];
+ const r=calculateQuarterlyReport(docs,2026,1,'all');
+ assert.equal(r.rows.length,1);
+ assert.equal(r.pendingDocuments,1);
+ assert.equal(r.sources.find(s=>s.id==='exe')?.confirmedByRDForReport,false);
+ assert.ok(r.alerts.some(a=>a.includes('RD non associé')&&a.includes('EXE MAÎTRISE')));
+ assert.ok(r.alerts.some(a=>a.includes('ODJ non associé')&&a.includes('CSP cadres')));
+});
+
+test('CR global : une décision identique et complètement documentée dans deux collèges ne compte qu’une fois',()=>{
+ const e=uniqueEvent('x',{kind:'reclassement',gfBefore:11,gfAfter:12,nrBefore:180,nrAfter:190});
+ const docs=[
+  meetingDoc('prior','2025-12-04','exe'),
+  meetingDoc('exe','2026-03-04','exe',[e]),
+  meetingDoc('cadres','2026-03-04','cadres',[{...e,id:'mirror'}]),
+  meetingDoc('cadres-rd','2026-03-04','cadres',[{...e,id:'other',gfBefore:12,gfAfter:13,nrBefore:190,nrAfter:200}],{documentType:'rd'})
+ ];
+ const r=calculateQuarterlyReport(docs,2026,1,'all');
+ assert.equal(r.rows.length,2);
+ assert.deepEqual(r.rows.map(x=>x.nrAfter).sort(),['190','200']);
 });

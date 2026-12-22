@@ -2,17 +2,27 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {defaultMovementColumns,getMovementColumns,optionalMovementColumns,type OptionalMovementColumn} from '../lib/csp-quarterly-columns';
 import {ChevronRight,Download,RefreshCw,FileText} from 'lucide-react';
-import {calculateQuarterlyReport,isCadresDocument,kindLabels} from '../lib/csp-quarterly-report';
+import {calculateQuarterlyReport,isQuarterlySource,matchesQuarterlyScope,isMeetingInPeriod,resolveQuarterlyPeriod,quarterlyScopeLabels,quarterlyScopeTitles,kindLabels} from '../lib/csp-quarterly-report';
 import {enrichQuarterlyAnnotations,recoverQuarterlyAnnotationsFromPages} from '../lib/csp-quarterly-annotations';
 import {annotationForCspKind} from '../lib/csp-annotation-rules.ts';
 import {needsRDNominationAptitude,recoverRDNominationAptitudes} from '../lib/csp-quarterly-aptitude.ts';
-import type {QuarterlyDocument,QuarterlyReport,QuarterlyEvent} from '../lib/csp-quarterly-report';
+import type {QuarterlyDocument,QuarterlyReport,QuarterlyEvent,QuarterlyScope} from '../lib/csp-quarterly-report';
 type ImportMeta={id:string;name:string;date:string;status:string;documentType:'cr'|'rd';perEventValidation?:boolean;automaticallyValidated?:boolean;unreadPages?:number};
 type AnnotationCacheEntry={events:QuarterlyEvent[];fallback:QuarterlyEvent[];motifPages:number[];observationPages:number[]};
 const printedMotif=(value:string)=>/^\s*MOTIFS?(?:\s|$)/i.test(value);
 const printedObservation=(value:string)=>/^\s*(?:OBSERVATIONS?|COMMENTAIRES?|REMARQUES?)(?:\s|$)/i.test(value);
 const current=new Date();
 export default function CspQuarterlyReport({revision=0}:{revision?:number}){
+ return <details className="document-folder" aria-label="Compte rendu de CSP">
+  <summary><ChevronRight size={16} className="folder-chevron"/><FileText size={20}/><strong>Compte rendu de CSP</strong></summary>
+  <div className="document-folder-content">
+   {(['cadres','exe-maitrise','all'] as const).map(scope=><QuarterlyGenerator key={scope} scope={scope} revision={revision}/>)}
+  </div>
+ </details>;
+}
+function QuarterlyGenerator({revision,scope}:{revision:number;scope:QuarterlyScope}){
+ const scopeLabel=quarterlyScopeLabels[scope],title=quarterlyScopeTitles[scope];
+ const [manualPreviousClosing,setManualPreviousClosing]=useState('');
  const [year,setYear]=useState(current.getFullYear());
  const [quarter,setQuarter]=useState(Math.ceil((current.getMonth()+1)/3));
  const [includeCandidates,setIncludeCandidates]=useState(false);
@@ -26,7 +36,7 @@ export default function CspQuarterlyReport({revision=0}:{revision?:number}){
  const aptitudeCache=useRef(new Map<string,QuarterlyEvent[]>());
  const [loadRevision,setLoadRevision]=useState(0);
  useEffect(()=>{annotationCache.current.clear();aptitudeCache.current.clear();},[revision]);
- useEffect(()=>{setReport(null);setError('');},[year,quarter,revision]);
+ useEffect(()=>{setReport(null);setError('');setAnnotationWarnings([]);},[year,quarter,revision,manualPreviousClosing]);
  const grouped=useMemo(()=>Object.entries(kindLabels).map(([kind,label])=>({
   kind,label,count:report?.rows.filter(r=>r.kind===kind).length||0
  })).filter(x=>x.count),[report]);
@@ -36,16 +46,16 @@ export default function CspQuarterlyReport({revision=0}:{revision?:number}){
    const listing=await fetch('/api/csp',{cache:'no-store'});
    const body=await listing.json();
    if(!listing.ok)throw Error(body.error||'Liste CSP indisponible');
-   const first=year+'-'+String((quarter-1)*3+1).padStart(2,'0')+'-01';
-   const next=quarter===4?(year+1)+'-01-01':year+'-'+String(quarter*3+1).padStart(2,'0')+'-01';
-   const metas=(body.imports||[] as ImportMeta[])
-    .filter((m:ImportMeta)=>isCadresDocument(m.name)&&m.date>=first&&m.date<next)
-    .sort((a:ImportMeta,b:ImportMeta)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name,'fr'));
-   const older=(body.imports||[] as ImportMeta[])
-    .filter((m:ImportMeta)=>isCadresDocument(m.name)&&m.date<first&&m.status==='validated')
-    .sort((a:ImportMeta,b:ImportMeta)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name,'fr'));
+   const imports=(body.imports||[]) as ImportMeta[];
+   const period=resolveQuarterlyPeriod(imports,year,quarter,scope,manualPreviousClosing);
+   const metas=imports
+    .filter(m=>isQuarterlySource(m,scope)&&isMeetingInPeriod(m.date,period))
+    .sort((a,b)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name,'fr'));
+   const older=imports
+    .filter(m=>matchesQuarterlyScope(m.name,scope)&&m.date<period.start&&m.status==='validated')
+    .sort((a,b)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name,'fr'));
    if(metas.length>45)throw Error('Trop de documents pour ce trimestre : traitement interrompu par sécurité.');
-   if(older.length>150)throw Error('Historique CSP trop volumineux pour contrôler les mouvements déjà publiés.');
+   if(older.length>(scope==='all'?250:150))throw Error('Historique CSP trop volumineux pour contrôler les mouvements déjà publiés.');
    const docs:QuarterlyDocument[]=[];
    const readWarnings:string[]=[];
    // Read older validated decisions exclusively for report deduplication.
@@ -57,7 +67,7 @@ export default function CspQuarterlyReport({revision=0}:{revision?:number}){
     if(!response.ok)throw Error(detail.error||'Impossible de lire '+meta.name);
     const fresh:ImportMeta=detail.meta||meta;
     let events=(detail.events||[]) as QuarterlyEvent[];
-    const needsPdf=fresh.documentType==='cr'&&fresh.date>=first&&fresh.date<next&&
+    const needsPdf=fresh.documentType==='cr'&&isMeetingInPeriod(fresh.date,period)&&
      events.some(e=>e.selected&&!e.candidacy&&(
       (annotationForCspKind(e.kind)==='movementReason'&&!e.movementReason)||
       (annotationForCspKind(e.kind)==='observations'&&!e.observations)));
@@ -103,7 +113,7 @@ export default function CspQuarterlyReport({revision=0}:{revision?:number}){
     // Aptitude is taken from the original RD, only for the in-memory CR.
     // No change to already validated events or individual career projections.
     const readAptitude=fresh.documentType==='rd'&&fresh.status==='validated'&&
-     fresh.date>=first&&fresh.date<next&&needsRDNominationAptitude(events);
+     isMeetingInPeriod(fresh.date,period)&&needsRDNominationAptitude(events);
     if(readAptitude){
      try{
       let cached=aptitudeCache.current.get(fresh.id);
@@ -135,7 +145,7 @@ export default function CspQuarterlyReport({revision=0}:{revision?:number}){
       documentType:fresh.documentType,perEventValidation:!!fresh.perEventValidation,
       automaticallyValidated:fresh.automaticallyValidated===true,unreadPages:fresh.unreadPages,events});
    }
-   const nextReport=calculateQuarterlyReport(docs,year,quarter);
+   const nextReport=calculateQuarterlyReport(docs,year,quarter,scope,period);
    setReport(nextReport);setAnnotationWarnings(readWarnings);setLoadRevision(v=>v+1);
   }catch(ex){setError(ex instanceof Error?ex.message:'Impossible de préparer le compte rendu.');}
   finally{setBusy(false);setAnnotationStatus('');}
@@ -149,15 +159,15 @@ export default function CspQuarterlyReport({revision=0}:{revision?:number}){
   }catch(ex){setError(ex instanceof Error?ex.message:"L'export PowerPoint a échoué.");}
   finally{setBusy(false);}
  }
- return <details className="document-folder" aria-label="Comptes rendus trimestriels CSP cadres">
-  <summary><ChevronRight size={16} className="folder-chevron"/><FileText size={20}/><strong>Comptes rendus trimestriels CSP cadres</strong><span className="badge">Afficher le générateur</span></summary>
+ return <details className="document-folder" aria-label={title}>
+  <summary><ChevronRight size={16} className="folder-chevron"/><FileText size={20}/><strong>{title}</strong><span className="badge">Afficher le générateur</span></summary>
   <div className="document-folder-content">
-   <p style={{marginBottom:14}}>Générer un PowerPoint de la CSP cadres (Métiers de la PI et de la DOAAT), avec une ligne par mouvement et de vrais tableaux modifiables. Aucune incidence sur les validations CSP.</p>
+   <p style={{marginBottom:14}}>Générer un PowerPoint {scope==='cadres'?'de la CSP cadres (Métiers de la PI et de la DOAAT)':scope==='exe-maitrise'?'de la CSP EXE MAÎTRISE':'des CSP EXE MAÎTRISE et cadres'}, avec une ligne par mouvement et de vrais tableaux modifiables. Aucune incidence sur les validations CSP.</p>
    <details className="document-folder" style={{margin:'0 0 14px'}}>
     <summary><ChevronRight size={16} className="folder-chevron"/><FileText size={18}/><strong>Règles de création du compte rendu</strong><span className="badge">En savoir plus</span></summary>
     <div className="document-folder-content">
      <ul style={{paddingLeft:20,display:'grid',gap:8}}>
-      <li><b>Périmètre :</b> seules les séances CSP cadres du trimestre choisi apparaissent ; la date d’effet est affichée séparément, même si elle appartient à un autre trimestre.</li>
+      <li><b>Périmètre :</b> {scope==='all'?'Les séances des deux CSP sont retenues après la date de clôture EXE MAÎTRISE précédente, jusqu’à la date de clôture du trimestre choisi incluse. La date d’effet ne détermine pas la période.':'Seules les séances '+scopeLabel+' du trimestre choisi apparaissent ; la date d’effet est affichée séparément, même si elle appartient à un autre trimestre.'}</li>
       <li><b>Une seule présentation par décision :</b> un mouvement déjà présenté dans une CSP antérieure n’est pas repris comme un nouveau mouvement. Le rapprochement utilise l’agent, le motif, la date d’effet, les références et les valeurs GF/NR. Deux véritables évolutions restent distinctes.</li>
       <li><b>ODJ et RD :</b> un mouvement confirmé ne compte qu’une fois, même si le RD présente le NR final dans une autre colonne.</li>
       <li><b>GF constant :</b> un RD qui confirme une nomination à GF constant peut valider les valeurs GF/NR de l’ODJ correspondant.</li>
@@ -171,17 +181,22 @@ export default function CspQuarterlyReport({revision=0}:{revision?:number}){
     </div>
    </details>
   <div className="analysis-options">
-   <label>Année<select aria-label="Année du compte rendu" value={year} onChange={e=>setYear(Number(e.target.value))}>
+   <label>Année<select aria-label="Année du compte rendu" value={year} disabled={busy} onChange={e=>setYear(Number(e.target.value))}>
     {Array.from({length:Math.max(new Date().getFullYear()+5,year)-2024+1},(_,i)=>2024+i).map(y=><option key={y} value={y}>{y}</option>)}
    </select></label>
-   <label>Trimestre<select aria-label="Trimestre du compte rendu" value={quarter} onChange={e=>setQuarter(Number(e.target.value))}>
+   <label>Trimestre<select aria-label="Trimestre du compte rendu" value={quarter} disabled={busy} onChange={e=>setQuarter(Number(e.target.value))}>
     <option value={1}>T1 · Janvier à mars</option><option value={2}>T2 · Avril à juin</option>
     <option value={3}>T3 · Juillet à septembre</option><option value={4}>T4 · Octobre à décembre</option>
    </select></label>
+   {scope==='all'&&<label>Date de clôture EXE MAÎTRISE précédente (uniquement si non importée)
+    <input type="date" disabled={busy} value={manualPreviousClosing} onChange={e=>setManualPreviousClosing(e.target.value)}/>
+   </label>}
    <button className="btn" disabled={busy} onClick={()=>void prepare()}>
     <RefreshCw size={15}/> {busy?'Traitement en cours…':'Préparer le compte rendu'}
    </button>
   </div>
+  {scope==='all'&&<p className="filter-note">La dernière date de séance EXE MAÎTRISE active de chaque trimestre civil détermine sa clôture. Les CSP cadres du jour de clôture sont incluses ; celles du lendemain et suivantes relèvent du trimestre suivant.</p>}
+  {report?.period.previousClosing&&report.period.closing&&<p className="notice" role="status"><b>Période réelle :</b> après le {report.period.previousClosing.split('-').reverse().join('/')} (exclu) jusqu’au {report.period.closing.split('-').reverse().join('/')} (inclus).</p>}
   <fieldset disabled={busy} style={{margin:'16px 0',padding:16,border:'1px solid #ddd',borderRadius:8}}>
    <legend>Options de présentation du compte rendu</legend>
    <p className="filter-note">Toujours présentes : Nom / prénom, Agence / poste et CSP / effet. La colonne NR + apparaît automatiquement sur les mouvements concernés, sauf admission au stage et titularisation. Les quatre options ci-dessous sont décochées par défaut.</p>
@@ -191,8 +206,8 @@ export default function CspQuarterlyReport({revision=0}:{revision?:number}){
      setSelectedColumns(previous=>checked?[...previous,c.id]:previous.filter(id=>id!==c.id));
     }}/>{c.label}
    </label>)}
-    <label className="check-label" htmlFor="csp-cr-include-candidates">
-     <input id="csp-cr-include-candidates" type="checkbox" checked={includeCandidates} onChange={e=>setIncludeCandidates(e.target.checked)}/>
+    <label className="check-label" htmlFor={'csp-cr-include-candidates-'+scope}>
+     <input id={'csp-cr-include-candidates-'+scope} type="checkbox" checked={includeCandidates} onChange={e=>setIncludeCandidates(e.target.checked)}/>
      Inclure les candidatures non retenues
     </label>
    </div>
@@ -243,7 +258,7 @@ export default function CspQuarterlyReport({revision=0}:{revision?:number}){
   {!report&&!busy&&<p className="filter-note">Sélectionner une période, puis préparer le rapport. Les données ne sont chargées que sur demande pour limiter la consommation Supabase.</p>}
   {report&&<>
    <div className="kpi-grid">
-    <div className="kpi"><span>Documents CSP cadres</span><strong>{report.sources.length}</strong></div>
+    <div className="kpi"><span>Documents {scopeLabel}</span><strong>{report.sources.length}</strong></div>
     <div className="kpi"><span>Séances distinctes</span><strong>{report.meetingDates.length}</strong></div>
     <div className="kpi"><span>Mouvements</span><strong>{report.rows.length}</strong></div>
     <div className="kpi"><span>Candidatures non retenues</span><strong>{report.candidates.length}</strong></div>
@@ -276,7 +291,7 @@ export default function CspQuarterlyReport({revision=0}:{revision?:number}){
     <span className="filter-note"><FileText size={15}/> Une ligne par mouvement, tableaux éditables, sources ODJ/RD et alertes.</span>
    </div>
   </>}
-  <p className="filter-note">Périmètre : CSP cadres uniquement. Les mouvements déjà présentés lors d’une CSP antérieure ne sont pas répétés. Les décisions non validées ne créent aucun mouvement définitif. Aucun import ni mise à jour de données lors de cet export.</p>
+  <p className="filter-note">Périmètre : {scopeLabel}. Les mouvements déjà présentés lors d’une CSP antérieure ne sont pas répétés. Les décisions non validées ne créent aucun mouvement définitif. Aucun import ni mise à jour de données lors de cet export.</p>
   </div>
  </details>;
 }

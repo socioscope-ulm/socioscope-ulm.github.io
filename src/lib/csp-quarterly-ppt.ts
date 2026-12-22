@@ -1,6 +1,6 @@
 import {getMovementColumns,type OptionalMovementColumn} from './csp-quarterly-columns';
 import type {QuarterlyReport,QuarterlyRow} from './csp-quarterly-report';
-import {kindLabels,kindOrder} from './csp-quarterly-report';
+import {kindLabels,kindOrder,quarterlyScopeLabels} from './csp-quarterly-report';
 import {CSP_CHARTER_BG_DATA} from './csp-quarterly-background';
 import {applyQuarterlyCover} from './csp-quarterly-cover';
 import {CSP_LOGO_ULM_DATA} from './csp-quarterly-ulm-logo';
@@ -77,7 +77,7 @@ function addCompactMovements(ppt:Presentation,report:QuarterlyReport,foot:string
  let count=0;
  const LIMIT=6.87;
  const startPage=()=>{
-  slide=newPage(ppt,'MOUVEMENTS CSP CADRES',foot);
+  slide=newPage(ppt,'MOUVEMENTS '+quarterlyScopeLabels[report.scope].toUpperCase(),foot);
   y=1.18;sectionsOnPage=0;movementsOnPage=[];
  };
  for(const kind of kindOrder){
@@ -128,14 +128,18 @@ function addCompactMovements(ppt:Presentation,report:QuarterlyReport,foot:string
 }
 function blocks<T>(xs:T[],n:number){const out:T[][]=[];for(let i=0;i<xs.length;i+=n)out.push(xs.slice(i,i+n));return out;}
 export async function downloadQuarterlyPpt(report:QuarterlyReport,includeCandidates=true,selectedColumns?:readonly OptionalMovementColumn[]){
- if(!report.sources.length)throw Error('Aucun document CSP cadres pour ce trimestre.');
+ if(!report.sources.length)throw Error('Aucun document '+quarterlyScopeLabels[report.scope]+' pour ce trimestre.');
  // Load only when the administrator actively exports a deck.
  const module=await import('pptxgenjs');
  const PptxGenJS=module.default;
  const ppt=new PptxGenJS() as Presentation;
  ppt.layout='LAYOUT_WIDE';ppt.author='CGT ULM - Socioscope';
- ppt.title='Compte rendu CSP cadres T'+report.quarter+' '+report.year;
- ppt.subject='Synthèse des mouvements CSP cadres, issue du Socioscope';
+ const scopeLabel=quarterlyScopeLabels[report.scope];
+ const periodLabel=report.period.previousClosing&&report.period.closing
+  ?'Du '+date(report.period.start)+' au '+date(report.period.closing)
+  :quarterLabel(report.year,report.quarter);
+ ppt.title='Compte rendu '+scopeLabel+' T'+report.quarter+' '+report.year;
+ ppt.subject='Synthèse des mouvements '+scopeLabel+', issue du Socioscope';
  ppt.lang='fr-FR';ppt.theme={headFontFace:'Arial',bodyFontFace:'Arial',lang:'fr-FR'};
  // Les masques portent uniquement la texture. Les logos sont ajoutés aux slides :
  // ils sont alors déplaçables après export et ne font pas partie de la texture.
@@ -143,12 +147,12 @@ export async function downloadQuarterlyPpt(report:QuarterlyReport,includeCandida
   objects:[{image:{data:CSP_CHARTER_BG_DATA,x:0,y:0,w:40/3,h:7.5}}]});
  ppt.defineSlideMaster({title:'CSP_CGT_COUVERTURE',background:{color:P.bg},
   objects:[{image:{data:CSP_CHARTER_BG_DATA,x:0,y:0,w:40/3,h:7.5}}]});
- const foot='CGT ULM  /  CSP CADRES  /  T'+report.quarter+' '+report.year;
+ const foot='CGT ULM  /  '+scopeLabel.toUpperCase()+'  /  T'+report.quarter+' '+report.year;
  coverPage(ppt);
  let s=newPage(ppt,'PERIMETRE ET METHODE',foot);
  const lines=[
-  'Période : '+quarterLabel(report.year,report.quarter)+', classement par date de séance.',
-  report.meetingDates.length+' date(s) de séance ; '+report.sources.length+' document(s) CSP cadres.',
+  'Période : '+periodLabel+', classement par date de séance.',
+  report.meetingDates.length+' date(s) de séance ; '+report.sources.length+' document(s) '+scopeLabel+'.',
   report.rows.length+' mouvement(s) individuel(s) retenu(s).',
   report.candidates.length+' candidature(s) classée(s) non retenue(s).',
   'Chaque mouvement est affiché sur une ligne, même si un agent a plusieurs décisions.',
@@ -159,15 +163,23 @@ export async function downloadQuarterlyPpt(report:QuarterlyReport,includeCandida
  ];
  lines.forEach((line,i)=>bodyText(s,'•  '+line,1.26+i*.57,i<4?13:11.9,.44));
  s=newPage(ppt,'SYNTHESE DES MOUVEMENTS',foot);
- const months=Array.from({length:3},(_,i)=>(report.quarter-1)*3+i+1);
+ // A global report can span months outside the selected calendar quarter
+ // and even the previous year. Include every actual month once.
+ const months:string[]=[];
+ const monthCursor=new Date(report.period.start.slice(0,7)+'-01T12:00:00Z');
+ while(monthCursor.toISOString().slice(0,10)<report.period.end){
+  months.push(monthCursor.toISOString().slice(0,7));
+  monthCursor.setUTCMonth(monthCursor.getUTCMonth()+1);
+ }
  const monthNames=['Janv.','Févr.','Mars','Avr.','Mai','Juin','Juil.','Août','Sept.','Oct.','Nov.','Déc.'];
- const rows=[['MOUVEMENT',...months.map(m=>monthNames[m-1]),'TOTAL']];
+ const crossYear=new Set(months.map(m=>m.slice(0,4))).size>1;
+ const rows=[['MOUVEMENT',...months.map(m=>monthNames[Number(m.slice(5,7))-1]+(crossYear?' '+m.slice(2,4):'')),'TOTAL']];
  for(const kind of kindOrder){
   const subset=report.rows.filter(r=>r.kind===kind);
-  rows.push([kindLabels[kind],...months.map(m=>String(subset.filter(r=>Number(r.meeting.slice(5,7))===m).length)),String(subset.length)]);
+  rows.push([kindLabels[kind],...months.map(m=>String(subset.filter(r=>r.meeting.slice(0,7)===m).length)),String(subset.length)]);
  }
- rows.push(['TOTAL',...months.map(m=>String(report.rows.filter(r=>Number(r.meeting.slice(5,7))===m).length)),String(report.rows.length)]);
- table(s,rows,[5.5,1.8,1.8,1.8,1.4],1.20,.43,10.5);
+ rows.push(['TOTAL',...months.map(m=>String(report.rows.filter(r=>r.meeting.slice(0,7)===m).length)),String(report.rows.length)]);
+ table(s,rows,[5.5,...months.map(()=>5.4/months.length),1.4],1.20,.43,10.5);
  bodyText(s,'Comptage par séance, et non par date d’effet.',6.60,10,.28);
  const exportedMovements=addCompactMovements(ppt,report,foot,selectedColumns);
  if(exportedMovements!==report.rows.length)
@@ -242,11 +254,11 @@ export async function downloadQuarterlyPpt(report:QuarterlyReport,includeCandida
    d.type+(d.status==='validated'?' validé':d.automaticallyValidated?' confirmé automatiquement':d.confirmedByRDForReport?' confirmé par RD (CR)':' à vérifier'),d.name]);
   table(s,cells,[.95,1.55,2.15,7.70],1.22,.72,9.5);
  }
- const file='CR_CSP_Cadres_T'+report.quarter+'_'+report.year+'_Tableaux_modifiables.pptx';
+ const file='CR_CSP_'+({cadres:'Cadres','exe-maitrise':'EXE_Maitrise',all:'EXE_Maitrise_Cadres'}[report.scope])+'_T'+report.quarter+'_'+report.year+'_Tableaux_modifiables.pptx';
  // Create the complete binary before starting the browser download.
  // This makes generation errors visible and avoids relying on the library's download heuristic.
  const generated=await ppt.write({outputType:'blob',compression:true});
- const bytes=await applyQuarterlyCover(generated,report.year,report.quarter);
+ const bytes=await applyQuarterlyCover(generated,report.year,report.quarter,report.scope,report.scope==='all'?'T'+report.quarter+' '+report.year+' · '+periodLabel:undefined);
  const mime='application/vnd.openxmlformats-officedocument.presentationml.presentation';
  // Rewrap even an existing Blob: the PPTX library may label it application/zip.
  // Android must receive the official PowerPoint MIME type to avoid ZIP extraction.

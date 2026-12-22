@@ -23,9 +23,9 @@ test('Trois colonnes activables et quatre cases de présentation, toutes désact
  assert.match(jsx,/useState<OptionalMovementColumn\[]>\(defaultMovementColumns\)/);
  const group=jsx.match(/<div className="analysis-options csp-column-options">([\s\S]*?)<\/div>/)?.[1]||'';
  assert.match(group,/optionalMovementColumns\.map/);
- assert.match(group,/id="csp-cr-include-candidates"/);
+ assert.match(group,/id=\{'csp-cr-include-candidates-'\+scope\}/);
  assert.match(group,/checked=\{includeCandidates\}/);
- assert.equal((jsx.match(/id="csp-cr-include-candidates"/g)||[]).length,1);
+ assert.equal((jsx.match(/id=\{'csp-cr-include-candidates-'\+scope\}/g)||[]).length,1);
 });
 
 test('NR+ toujours apparent pour les mouvements concernés, sans case à cocher',()=>{
