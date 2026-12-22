@@ -34,6 +34,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm install --no-audit --no-fund
+      - run: node --experimental-strip-types --test tests/auth-autonomy.test.ts tests/member-roles.test.ts tests/result-cache-auth.test.ts tests/usage-control.test.ts
       - run: node --experimental-strip-types --test tests/csp-beneficiary-advancements.test.ts tests/csp-coverage-recovery.test.ts tests/csp-retrospective-reference.test.ts tests/csp-document-type.test.ts tests/csp.test.ts tests/csp-cr-extract.test.ts tests/csp-mutation-arrival.test.ts tests/csp-manual-nr.test.ts
       - run: node --experimental-strip-types --test tests/csp-quarterly-report.test.ts tests/csp-quarterly-columns.test.ts tests/csp-row-annotations.test.ts tests/csp-quarterly-aptitude.test.ts tests/csp-quarterly-document-text.test.ts tests/csp-nr-report.test.ts tests/nr-allocation.test.ts tests/nr-report-export.test.ts tests/nr-budget.test.ts tests/nr-budget-api.test.ts
       - run: node --experimental-strip-types --test tests/insee-annual.test.ts tests/salary-comparison.test.ts

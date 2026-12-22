@@ -2,6 +2,7 @@ import {photoRoute} from './photos';
 import {trombinoscopeRoute} from './trombinoscopes';
 import {guideRoute} from './guide';
 import {createAccountLink} from './invite';
+import {createMemberRolePolicy} from './member-roles';
 import {parseDeploymentVersion} from './version';
 import * as cspRoute from '../src/app/api/csp/route';
 import * as route0 from '../src/app/api/agents/[id]/route';
@@ -24,6 +25,8 @@ import {suspensionMessage} from './usage';
 import {db,bucket,projectURL,serviceKey,usage} from './storage';
 import {cachedAgentRead} from './private-cache';
 import {loadSeeds} from './seeds';import {seedsForPath} from './seed-loader';import {initializeBase} from '../src/lib/store';
+const PRIMARY_ADMIN_EMAIL='fnme.pointage@gmail.com';
+const memberRolePolicy=createMemberRolePolicy(PRIMARY_ADMIN_EMAIL);
 const CLIENT_ORIGIN='https://socioscope-ulm.github.io';
 // All authenticated app operations now originate from the autonomous site only.
 // The historical Pages site continues to redirect old email links to this origin.
@@ -106,14 +109,16 @@ export async function handler(req:Request){
  if(path==='/api/members/link'&&req.method==='POST'){
   if(member.role!=='admin')return finish(json({error:'Administration uniquement.'},403));
   const body=await req.json();const target=String(body.email||'').trim().toLowerCase();
-  const allowed=await db.prepare('SELECT enabled FROM members WHERE email=?').bind(target).first<any>();
+  const allowed=await db.prepare('SELECT email,role,enabled FROM members WHERE email=?').bind(target).first<any>();
   if(!allowed?.enabled)return finish(json({error:'Autoriser cette adresse avant de créer un lien.'},400));
+  if(!memberRolePolicy.canGenerateAccountLink(member,allowed))return finish(json({error:'La création de liens personnels est réservée à l’administrateur principal. Utiliser la récupération personnelle ou le contacter.'},403));
   return finish(await createAccountLink(req,projectURL,serviceKey,target,body.type==='recovery'?'recovery':'invite'));
  }
  if(path==='/api/members'){
   if(member.role!=='admin')return finish(json({error:'Administration uniquement.'},403));
-  if(req.method==='GET')return finish(json({members:(await db.prepare('SELECT email,role,enabled,user_id FROM members ORDER BY role,email').all()).results}));
-  if(req.method==='POST'){const b=await req.json();const e=String(b.email||'').trim().toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)||e.length>254)return finish(json({error:'Adresse mail invalide.'},400));if(e==='fnme.pointage@gmail.com')return finish(json({error:'Le compte administrateur est conservé.'},400));await db.prepare("INSERT INTO members(email,role,enabled) VALUES (?,'viewer',?) ON CONFLICT(email) DO UPDATE SET enabled=EXCLUDED.enabled WHERE members.role='viewer'").bind(e,b.enabled!==false).run();return finish(json({ok:true}));}
+  if(req.method==='GET')return finish(json({members:(await db.prepare('SELECT email,role,enabled,user_id FROM members ORDER BY role,email').all()).results,canManageRoles:memberRolePolicy.canManageRoles(member)}));
+  if(req.method==='PATCH')return finish(await memberRolePolicy.changeRole(member,db,await req.json().catch(()=>null)));
+  if(req.method==='POST'){const b=await req.json();const e=String(b.email||'').trim().toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)||e.length>254)return finish(json({error:'Adresse mail invalide.'},400));if(e===PRIMARY_ADMIN_EMAIL)return finish(json({error:'Le compte administrateur est conservé.'},400));const saved=await db.prepare("INSERT INTO members(email,role,enabled) VALUES (?,'viewer',?) ON CONFLICT(email) DO UPDATE SET enabled=EXCLUDED.enabled WHERE members.role='viewer' RETURNING email").bind(e,b.enabled!==false).first();if(!saved)return finish(json({error:'Modifier le rôle de ce compte avant de désactiver son accès.'},403));return finish(json({ok:true}));}
  }
  if(path.startsWith('/sources/')){const key=path.slice(1);if(key.includes('..')||key.split('/').length!==2)return finish(json({error:'Fichier invalide.'},400));const f=await bucket.get(key);if(!f)return finish(json({error:'Fichier introuvable.'},404));const h=new Headers();f.writeHttpMetadata(h);h.set('Content-Disposition',"attachment; filename*=UTF-8''"+encodeURIComponent(path.split('/').at(-1)!));return finish(new Response(f.body,{headers:h}));}
  for(const [pattern,route]of routes){const match=path.match(pattern);if(!match)continue;const fn=route[req.method];if(!fn)return finish(json({error:'Méthode non autorisée.'},405));

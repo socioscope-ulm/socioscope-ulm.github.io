@@ -65,6 +65,7 @@ test('real handler suspends every viewer route before cache or historical reads 
    const m=globalThis.__usageGateTest;
    export const db={prepare(){return {bind(){return {async first(){return {email:'fixture@example.test',role:m.role,enabled:m.enabled,user_id:'fixture-user'};}};}};}};
    export const usage={record(){},async flush(){},async control(){return {suspended:m.suspended};},async setSuspended(value){m.suspended=value;return {suspended:value};},async report(){return {settings:{suspended:m.suspended},rows:[]};}};
+   export async function storageFetch(){throw Error('Blocked file must not load');}
    export const bucket={async get(){throw Error('Blocked file must not load');}};export const projectURL='https://fixture.supabase.co';export const serviceKey='fixture';export const env={DB:db,BUCKET:bucket};
   `:a.path==='private-cache'?`
    export async function cachedAgentRead(req,path,scope,compute){globalThis.__usageGateTest.cacheCalls++;return Response.json({cached:true,scope});}
