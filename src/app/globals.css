@@ -320,6 +320,7 @@
 button.nr-pot-card{cursor:pointer}button.nr-pot-card[aria-expanded=true]{background:rgba(102,136,117,.18)}
 .nr-pot-card strong{font-size:23px;font-variant-numeric:tabular-nums}.nr-pot-main{border:0;padding:6px 4px}.nr-pot-main strong{font-size:30px}
 .nr-specific-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
+.nr-specific-grid .nr-pot-card:last-child:nth-child(odd){grid-column:1/-1}
 .nr-specific-grid .nr-pot-card{font-size:13px}.nr-pot-controls .nr-pot-card strong{font-size:20px}
 .nr-allocation-fields input{width:100%;box-sizing:border-box;min-width:0}
 @media(min-width:1350px){.nr-pots-grid:not(.nr-pot-controls){grid-template-columns:minmax(0,1fr) minmax(0,2fr) minmax(0,1fr)}}

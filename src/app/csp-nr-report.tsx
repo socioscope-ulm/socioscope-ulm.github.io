@@ -12,7 +12,7 @@ const fmt=(v:number)=>new Intl.NumberFormat('fr-FR').format(v);
 const dated=(s:string)=>/^\d{4}-\d{2}-\d{2}$/.test(s)?s.slice(8)+'/'+s.slice(5,7)+'/'+s.slice(0,4):s;
 const searchKey=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toUpperCase();
 const minimumReasonLength=12;
-const shortLabels:Record<NRPot,string>={ordinary:'AI',ega_pro:'Éga pro',posthume:'Posthumes',parcours_mandates:'Détachés syndicaux et sociaux',salary_rebalance:'Rééquilibrage salarial',cedantes:'Unités cédantes',to_clarify:'À clarifier'};
+const shortLabels:Record<NRPot,string>={ordinary:'AI',ega_pro:'Éga pro',posthume:'Posthumes',parcours_mandates:'Détachés syndicaux et sociaux',salary_rebalance:'Rééquilibrage salarial',training:NR_POT_LABELS.training,cedantes:'Unités cédantes',to_clarify:'À clarifier'};
 const count=(r:AccountedNRRow,p:DetailFilter)=>p==='all'?(r.nr??0):p==='specific'?specificNRCount(r.potCounts):p==='unchecked'?Number(r.nr===null):r.potCounts[p];
 const sumPot=(rows:AccountedNRRow[],p:DetailFilter)=>rows.reduce((s,r)=>s+count(r,p),0);
 const label=(p:DetailFilter)=>p==='all'?'Toutes les décisions':p==='specific'?'Mesures spécifiques':p==='unchecked'?'Situations dont le gain est à vérifier':NR_POT_LABELS[p];
@@ -44,7 +44,7 @@ function CspNRAttributedReport({onChanged,externalRevision=0}:{onChanged:()=>voi
  useEffect(()=>{
   if(!hasOpened)return;
   const controller=new AbortController();setBusy(true);setError('');setReport(null);
-  fetch('/api/csp?nrReport=1&year='+year,{cache:'no-store',signal:controller.signal}).then(async r=>{const b=await r.json();if(!r.ok)throw Error(b.error||'Bilan indisponible.');if(!b.potTotals)throw Error('Le nouveau bilan n’est pas encore disponible sur le serveur. Réessayer après le déploiement.');return b as Report;}).then(b=>{if(!controller.signal.aborted)setReport(b);}).catch(e=>{if(!controller.signal.aborted)setError((e as Error).message);}).finally(()=>{if(!controller.signal.aborted)setBusy(false);});return ()=>controller.abort();
+  fetch('/api/csp?nrReport=1&year='+year,{cache:'no-store',signal:controller.signal}).then(async r=>{const b=await r.json();if(!r.ok)throw Error(b.error||'Bilan indisponible.');if(!b.potTotals||!Object.hasOwn(b.potTotals,'training'))throw Error('Le nouveau bilan n’est pas encore disponible sur le serveur. Réessayer après le déploiement.');return b as Report;}).then(b=>{if(!controller.signal.aborted)setReport(b);}).catch(e=>{if(!controller.signal.aborted)setError((e as Error).message);}).finally(()=>{if(!controller.signal.aborted)setBusy(false);});return ()=>controller.abort();
  },[hasOpened,year,revision,externalRevision]);
  const agencyOf=(r:AccountedNRRow)=>r.accountingAgency||r.relatedAgency||r.agency||'Agence non renseignée';
  const agencies=useMemo(()=>[...new Set(report?.rows.map(agencyOf)||[])].sort((a,b)=>a.localeCompare(b,'fr')),[report]);

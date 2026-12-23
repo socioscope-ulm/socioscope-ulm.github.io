@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {calculateNRReport,type NRReportEvent,type NRReportDocument} from '../src/lib/csp-nr-report.ts';
-import {applyNRScopes} from '../src/lib/nr-allocation.ts';
+import {applyNRScopes,emptyNRPots,validNRPotCounts} from '../src/lib/nr-allocation.ts';
 import {compareNRDisplayRows} from '../src/lib/nr-report-display.ts';
 
 const event=(id:string,agentId:string,agency='') : NRReportEvent => ({
@@ -56,13 +56,13 @@ test('Le classement manuel du RD rapproché reste appliqué à l’ODJ conservé
  assert.equal(applyNRScopes(base,[earlier,{rowId:'odj-doc:odj',agentId:'AAA111',scope:'ulm',agency:'AMT EST',reason:'Attribution ULM rectifiée'}]).totalUlm,1);
 });
 
-test('AI, quatre mesures spécifiques et unités cédantes sont exclusifs et conservent le total',()=>{
+test('AI, cinq mesures spécifiques et unités cédantes sont exclusifs et conservent le total',()=>{
  const e=(id:string,kind:string,annotation:string,nr=1)=>({...event(id,'FA00'+id,'AMT EST'),kind,movementReason:annotation,recordedAfter:{gf:18,nr:350+nr*5,agency:'AMT EST'}});
- const base=calculateNRReport([{...doc,events:[e('1','avancement','Avancement au choix'),e('2','avancement','Mesure Éga-pro'),e('3','posthume','',4),e('4','reclassement','Accord Parcours des Mandatés',2),e('5','avancement','Accord Moyens bénévoles'),e('6','mesure','Rééquilibrage salarial'),e('7','avancement','Attribution unité cédante'),e('8','avancement','Hors accord Éga pro'),e('9','mesure','Mesure salariale générale')]}],2026);
+ const base=calculateNRReport([{...doc,events:[e('1','avancement','Avancement au choix'),e('2','avancement','Mesure Éga-pro'),e('3','posthume','',4),e('4','reclassement','Accord Parcours des Mandatés',2),e('5','avancement','Accord Moyens bénévoles'),e('6','mesure','Rééquilibrage salarial'),e('7','avancement','Attribution unité cédante'),e('8','avancement','Hors accord Éga pro'),e('9','mesure','Mesure salariale générale'),e('10','avancement','Formation promotionnelle',2)]}],2026);
  const c=base.rows.find(r=>r.agentId==='FA007')!;
  const report=applyNRScopes(base,[{rowId:c.id,agentId:c.agentId,scope:'outside_ulm',reason:'Attribution par unité cédante'}]);
- assert.deepEqual(report.potTotals,{ordinary:3,ega_pro:1,posthume:4,parcours_mandates:3,salary_rebalance:1,cedantes:1,to_clarify:0});
- assert.equal(report.totalAI,3);assert.equal(report.totalSpecific,9);assert.equal(report.totalUlm,12);assert.equal(report.totalRecorded,13);
+ assert.deepEqual(report.potTotals,{ordinary:3,ega_pro:1,posthume:4,parcours_mandates:3,salary_rebalance:1,training:2,cedantes:1,to_clarify:0});
+ assert.equal(report.totalAI,3);assert.equal(report.totalSpecific,11);assert.equal(report.totalUlm,14);assert.equal(report.totalRecorded,15);
  assert.equal(Object.values(report.potTotals).reduce((a,b)=>a+b,0),base.total);
 });
 test('une ancienne saisie hors ULM pour recalage SMIC est reclassée mais les véritables unités cédantes restent exclues',()=>{
@@ -74,7 +74,7 @@ test('une ancienne saisie hors ULM pour recalage SMIC est reclassée mais les v�
 });
 test('répartition manuelle partielle prioritaire, pas de double comptage, rejet des nombres obsolètes et des agences inconnues',()=>{
  const base=calculateNRReport([{...doc,events:[{...event('a','FA0011','AMT EST'),kind:'posthume',recordedAfter:{gf:18,nr:365,agency:'AMT EST'}}]}],2026);
- const {id,agentId}=base.rows[0];const potCounts={ordinary:1,ega_pro:1,posthume:0,parcours_mandates:0,salary_rebalance:0,cedantes:1,to_clarify:0};
+ const {id,agentId}=base.rows[0];const potCounts={ordinary:1,ega_pro:1,posthume:0,parcours_mandates:0,salary_rebalance:0,training:0,cedantes:1,to_clarify:0};
  const entry={rowId:id,agentId,scope:'ulm' as const,agency:'AMT EST',reason:'Répartition confirmée par direction',potCounts};
  const report=applyNRScopes(base,[entry]);assert.equal(report.totalAI,1);assert.equal(report.totalSpecific,1);assert.equal(report.totalOutside,1);assert.equal(report.totalRecorded,3);assert.equal(report.rows[0].automaticPotCounts.posthume,3);
  let stale=applyNRScopes(base,[{...entry,potCounts:{...potCounts,ordinary:2}}]);assert.equal(stale.totalToClarify,3);assert.equal(stale.rows[0].allocationNeedsReview,true);assert.equal(stale.totalAI,0);
@@ -100,4 +100,29 @@ test('la visualisation des NR est alphabétique, indépendamment de la date, de 
  assert.deepEqual(sorted.filter(r=>r.agency==='AMT EST').map(r=>r.id),['c','a','e2']);
  assert.deepEqual(sorted.slice(0,3).map(r=>r.id),['c','b','d']);
  assert.deepEqual(source.map(r=>r.id),['z','a','b','e2','c','d']);
+});
+
+test('Les anciens classements restent valides et les répartitions Formation sont exclusives',()=>{
+ const base=calculateNRReport([{...doc,events:[{...event('a','ZX0001','Agence fictive'),recordedAfter:{gf:18,nr:365,agency:'Agence fictive'}}]}],2026);
+ const {id,agentId}=base.rows[0];
+ const full={...emptyNRPots(),ordinary:1,ega_pro:2};
+ const {training:_,...legacy}=full;
+ const override={rowId:id,agentId,scope:'ulm' as const,reason:'Ventilation historique confirmée',agency:'Agence fictive'};
+ const old=applyNRScopes(base,[{...override,potCounts:legacy}]);
+ assert.deepEqual(old.rows[0].potCounts,full);
+ assert.equal(old.rows[0].allocationNeedsReview,false);
+ assert.equal(old.totalRecorded,3);
+ assert.equal(old.totalSpecific,2);
+ const newPots={...emptyNRPots(),ordinary:1,training:2};
+ assert.ok(validNRPotCounts(newPots,3));
+ const classified=applyNRScopes(base,[{...override,potCounts:newPots}]);
+ assert.equal(classified.totalAI,1);
+ assert.equal(classified.potTotals.training,2);
+ assert.equal(classified.totalSpecific,2);
+ assert.equal(classified.totalUlm,3);
+ assert.equal(classified.totalRecorded,old.totalRecorded);
+ assert.equal(classified.rows[0].allocationConfirmed,true);
+ const stale=applyNRScopes(base,[{...override,potCounts:{...legacy,ordinary:2}}]);
+ assert.equal(stale.rows[0].allocationNeedsReview,true);
+ assert.equal(stale.totalToClarify,3);
 });

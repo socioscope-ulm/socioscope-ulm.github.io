@@ -34,10 +34,10 @@ export function isNRAgreementText(value:unknown):boolean{
 }
 // Keep historical keys for existing stored reports and clients.
 export const NR_AGREEMENTS_LABEL='Accords Parcours mandatés et Moyens bénévoles';
-export const NR_POT_LABELS={ordinary:'AI (avancements individuels)',ega_pro:'Égalité professionnelle (Éga pro)',posthume:'À titre posthume',parcours_mandates:'Détachés syndicaux et sociaux — '+NR_AGREEMENTS_LABEL,salary_rebalance:'Rééquilibrage salarial',cedantes:'Unités cédantes',to_clarify:'À clarifier'} as const;
+export const NR_POT_LABELS={ordinary:'AI (avancements individuels)',ega_pro:'Égalité professionnelle (Éga pro)',posthume:'À titre posthume',parcours_mandates:'Détachés syndicaux et sociaux — '+NR_AGREEMENTS_LABEL,salary_rebalance:'Rééquilibrage salarial',training:'Formation promotionnelle et autres formations',cedantes:'Unités cédantes',to_clarify:'À clarifier'} as const;
 export type NRPot=keyof typeof NR_POT_LABELS;
 export type NRAutomaticPot=NRPot;
-export const NR_SPECIAL_POTS=['ega_pro','posthume','parcours_mandates','salary_rebalance'] as const;
+export const NR_SPECIAL_POTS=['ega_pro','posthume','parcours_mandates','salary_rebalance','training'] as const;
 export const nrPotLabel=(row:Pick<NRReportRow,'pot'>)=>NR_POT_LABELS[row.pot||'ordinary'];
 const cleanMotif=(value:unknown)=>typeof value==='string'?normalized(value).replace(/[^A-Z0-9 ]+/g,' ').replace(/\s+/g,' ').trim():'';
 // Reject explicitly negated categories. A generic salary measure or a union
@@ -49,12 +49,17 @@ function explicitMotif(value:unknown,pattern:string):boolean{
 export function isNRSalaryRebalanceText(value:unknown):boolean{
  return explicitMotif(value,'(?:REEQUILIBRAGE|RECALAGE|RATTRAPAGE|REAJUSTEMENT) (?:DE |DES |DU )?(?:NRS? |INDICE )?(?:SALARIAL(?:E|ES|AUX)?|SMIC)|(?:REVALORISATION|AUGMENTATION|REMISE A NIVEAU|MISE AU NIVEAU) (?:DU |AU |DE L |DE )?SMIC|SMIC');
 }
+// A generic mention of training or an employee's job is not sufficient.
+export function isNRTrainingText(value:unknown):boolean{
+ return explicitMotif(value,'FORMATIONS? PROMOTIONNELLES?|AUTRES FORMATIONS');
+}
 export function classifyNRText(value:unknown):NRAutomaticPot[]{
  const pots:NRAutomaticPot[]=[];
  if(isNRAgreementText(value)||explicitMotif(value,'(?:DETACHE[ES]* (?:SOCIAUX|SOCIAL(?:E|ES)?|SYNDICAUX|SYNDICAL(?:E|ES)?|SOCIAUX ET SYNDICAUX)|DETACHEMENTS? (?:SOCIAUX|SOCIAL|SYNDICAUX|SYNDICAL))'))pots.push('parcours_mandates');
  if(explicitMotif(value,'EGA ?PRO|EGALITE PRO(?:FESSIONNELLE)?'))pots.push('ega_pro');
  if(explicitMotif(value,'(?:A TITRE )?POSTHUME[S]?'))pots.push('posthume');
  if(isNRSalaryRebalanceText(value))pots.push('salary_rebalance');
+ if(isNRTrainingText(value))pots.push('training');
  if(explicitMotif(value,'(?:NRS? |AVANCEMENTS? )(?:ATTRIBUE[ES]*|OCTROYE[ES]*|ACCORDE[ES]*) PAR (?:L |LA |SON |LEUR )?(?:ANCIENNE UNITE|UNITE CEDANTE)'))pots.push('cedantes');
  return pots;
 }

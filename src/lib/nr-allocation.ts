@@ -11,10 +11,18 @@ export function validNRPotCounts(value:unknown,expected:number):value is NRPotCo
  const counts=value as NRPotCounts;
  return Object.keys(counts).length===NR_POTS.length&&NR_POTS.every(p=>Number.isSafeInteger(counts[p])&&counts[p]>=0&&counts[p]<=expected)&&NR_POTS.reduce((v,p)=>v+counts[p],0)===expected;
 }
+// Stored splits predating the training pot have exactly the previous keys.
+// Read them unchanged with zero training NR; reject any other invalid split.
+function savedNRPotCounts(value:unknown,expected:number):NRPotCounts|null{
+ if(validNRPotCounts(value,expected))return {...value};
+ if(!value||typeof value!=='object'||Array.isArray(value)||Object.hasOwn(value,'training'))return null;
+ const upgraded={...value,training:0};
+ return validNRPotCounts(upgraded,expected)?upgraded:null;
+}
 export type NRScopeOverride={
  rowId:string;agentId:string;scope:NRAllocationScope;
  agency?:string;relatedAgency?:string;reason:string;updatedAt?:string;updatedBy?:string;
- potCounts?:NRPotCounts;
+ potCounts?:NRPotCounts|Omit<NRPotCounts,'training'>;
 };
 export type AccountedNRRow=NRReportRow&{
  allocationScope:NRAllocationScope;accountingAgency:string;relatedAgency:string;
@@ -45,7 +53,8 @@ export function applyNRScopes<T extends {rows:NRReportRow[];total:number}>(repor
   if(valid){
    if(override!.potCounts!==undefined){
     // Never silently reapply a split if the underlying number of NR changes.
-    if(validNRPotCounts(override!.potCounts,n))potCounts={...override!.potCounts};
+    const saved=savedNRPotCounts(override!.potCounts,n);
+    if(saved)potCounts=saved;
     else{potCounts=singlePot('to_clarify',n);allocationNeedsReview=true;}
    }else if(legacyRebalance){automaticPotCounts=singlePot('salary_rebalance',n);potCounts=automaticPotCounts;potEvidence=override!.reason;}
    else if(override!.scope==='outside_ulm')potCounts=singlePot('cedantes',n);

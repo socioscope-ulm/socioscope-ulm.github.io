@@ -6,7 +6,7 @@ import {compareNRDisplayRows} from './nr-report-display.ts';
 export type NRExportFilter='all'|'specific'|'unchecked'|NRPot;
 export const NR_EXPORT_SHEETS:Record<NRPot,string>={
  ordinary:'AI',ega_pro:'Éga pro',posthume:'Posthumes',
- parcours_mandates:'Détachés syndicaux et sociaux',salary_rebalance:'Rééquilibrage salarial',
+ parcours_mandates:'Détachés syndicaux et sociaux',salary_rebalance:'Rééquilibrage salarial',training:'Formation promo. et autres',
  cedantes:'Unités cédantes',to_clarify:'À clarifier'
 };
 const header=[

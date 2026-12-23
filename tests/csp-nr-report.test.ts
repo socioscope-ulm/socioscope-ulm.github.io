@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calculateNRReport,isNRWithoutAgency,isNRAgreementText,nrPotLabel,type NRReportDocument,type NRReportEvent} from '../src/lib/csp-nr-report.ts';
+import {calculateNRReport,classifyNRText,isNRWithoutAgency,isNRAgreementText,nrPotLabel,type NRReportDocument,type NRReportEvent} from '../src/lib/csp-nr-report.ts';
 const event=(overrides:Partial<NRReportEvent>={}):NRReportEvent=>({id:'1',name:'AGENT FICTIF',agentId:'AAA111',kind:'avancement',effective:'2026-01-01',selected:true,approved:true,recordedBefore:{nr:200,gf:10,agency:'AMT EST'},recordedAfter:{nr:205,gf:10,agency:'AMT EST'},...overrides});
 const doc=(events:NRReportEvent[],extra:Partial<NRReportDocument>={}):NRReportDocument=>({id:'csp-1',name:'CSP fictive',date:'2026-06-01',status:'validated',events,...extra});
 test('1 NR attribué et agence historique',()=>{const r=calculateNRReport([doc([event()])],2026);assert.equal(r.total,1);assert.equal(r.rows[0].agency,'AMT EST');assert.equal(r.agents,1);});
@@ -413,4 +413,22 @@ test('mutation : une mention spécifique ne crée pas de pot distinct ; seule l�
  assert.equal(ai.rows[0].pot,'ordinary');assert.equal(ai.total,1);
  const cedee=calculateNRReport([doc([{...e,observations:'NR attribué par ancienne unité'}])],2026);
  assert.equal(cedee.rows[0].pot,'cedantes');assert.equal(cedee.total,1);
+});
+
+test('Une formation doit être explicitement identifiée ; les motifs concurrents restent à clarifier',()=>{
+ for(const phrase of ['Formation promotionnelle','FORMATIONS PROMOTIONNELLES','Autres formations','Formation promotionnelle et autres formations'])
+  assert.deepEqual(classifyNRText(phrase),['training']);
+ for(const phrase of ['Formation','Stage de formation','Hors formation promotionnelle','Sans autres formations'])
+  assert.deepEqual(classifyNRText(phrase),[]);
+ const r=calculateNRReport([doc([
+  event({movementReason:'Formation promotionnelle'}),
+  event({id:'2',agentId:'ZX0002',observations:'Autres formations'}),
+  event({id:'3',agentId:'ZX0003',bordereauTitle:'Avancements Formation promotionnelle'}),
+  event({id:'4',agentId:'ZX0004',movementReason:'Formation promotionnelle',observations:'Éga pro'}),
+  event({id:'5',agentId:'ZX0005',observations:'Formation'})
+ ])],2026);
+ assert.equal(r.total,5);
+ assert.equal(r.rows.filter(row=>row.pot==='training').length,3);
+ assert.equal(r.rows.filter(row=>row.pot==='to_clarify').length,1);
+ assert.equal(r.rows.filter(row=>row.pot==='ordinary').length,1);
 });

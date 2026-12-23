@@ -273,3 +273,14 @@ test('Le titre Accord Moyens bénévoles est conservé même sans colonne observ
  const ann=readCspRowAnnotations(pg,420,pg.items.filter(i=>i.y===375));
  assert.match(ann.bordereauTitle||'',/ACCORD MOYENS BENEVOLES/);
 });
+
+test('Un titre Formation promotionnelle est retenu uniquement au-dessus du tableau',()=>{
+ const pg=page([cell('FORMATION PROMOTIONNELLE',25,472,250),
+  cell('NOM PRENOM',40,420,115),cell('GF',450,420,24),cell('NR',610,420,40),
+  cell('AGENT FICTIF',40,375,120)]);
+ assert.match(readCspRowAnnotations(pg,420,pg.items.filter(i=>i.y===375)).bordereauTitle||'',/FORMATION PROMOTIONNELLE/);
+ const mixed=page([cell('NOM PRENOM',40,420,115),cell('GF',450,420,24),cell('OBSERVATIONS',810,420,100),
+  cell('AGENT FICTIF A',40,375,120),cell('Formation promotionnelle',810,375,130),
+  cell('AGENT FICTIF B',40,325,120)]);
+ assert.equal(readCspRowAnnotations(mixed,420,mixed.items.filter(i=>i.y===325)).bordereauTitle,undefined);
+});

@@ -81,7 +81,7 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  assert.deepEqual(distribution.agencies,[{agency:'Agence A',distributed:1}]);
  documents[0].detail=JSON.stringify({kind:'csp',documentType:'rd',events:[{...event,recordedAfter:{...event.recordedAfter,nr:130}}]});
  assert.equal((await (await get('nrBudget=distributed&year=2026')).json()).distribution.totalUlm,2);
- const split={action:'set-nr-allocation',rowId:'csp-fictif-1:one',agentId:'FA0011',year:2026,scope:'ulm',agency:'Agence A',relatedAgency:'',reason:'Ventilation direction confirmée',expectedNr:2,potCounts:{ordinary:1,ega_pro:1,posthume:0,parcours_mandates:0,salary_rebalance:0,cedantes:0,to_clarify:0}};
+ const split={action:'set-nr-allocation',rowId:'csp-fictif-1:one',agentId:'FA0011',year:2026,scope:'ulm',agency:'Agence A',relatedAgency:'',reason:'Ventilation direction confirmée',expectedNr:2,potCounts:{ordinary:1,ega_pro:1,posthume:0,parcours_mandates:0,salary_rebalance:0,training:0,cedantes:0,to_clarify:0}};
  const assign=(body:any,role='admin')=>route.PATCH(new Request('https://fixture.test/api/csp',{method:'PATCH',headers:{'Content-Type':'application/json','oai-authenticated-user-id':'fixture','x-socioscope-role':role},body:JSON.stringify(body)}));
  assert.equal((await assign(split,'viewer')).status,403);
  assert.equal((await assign({...split,expectedNr:1})).status,409);
@@ -90,6 +90,15 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  assert.equal((await assign(split)).status,200);
  const assigned=await (await get('nrReport=1&year=2026')).json();assert.equal(assigned.totalAI,1);assert.equal(assigned.totalSpecific,1);assert.equal(assigned.totalRecorded,2);assert.equal(assigned.rows[0].allocationConfirmed,true);
  assert.equal((await (await get('nrBudget=distributed&year=2026')).json()).distribution.totalUlm,1);
+ assert.equal((await assign({...split,potCounts:{...split.potCounts,ega_pro:0,training:1}})).status,200);
+ const training=await (await get('nrReport=1&year=2026')).json();
+ assert.equal(training.potTotals.training,1);
+ assert.equal(training.totalAI,1);
+ assert.equal(training.totalSpecific,1);
+ assert.equal(training.totalUlm,2);
+ assert.equal(training.totalRecorded,2);
+ assert.equal((await (await get('nrBudget=distributed&year=2026')).json()).distribution.totalUlm,1);
+
 
  assert.equal((await get('nrBudget=1&year=abc')).status,400);
  assert.deepEqual((await (await get('nrBudget=1&year=2027')).json()).budget,emptyNRBudget(2027));
