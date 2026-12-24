@@ -6,6 +6,8 @@ test('CSP API validates roles, previews without writes, saves one PDF, rejects i
  const b=await build({entryPoints:[new URL('../src/app/api/csp/route.ts',import.meta.url).pathname],bundle:true,write:false,platform:'node',format:'esm',plugins:[{name:'csp-fixture',setup(build){
   // The production route also imports the Supabase purge/storage adapter; never
   // bundle or contact real Postgres in this isolated API fixture.
+  build.onResolve({filter:/\/seeds(\.ts)?$/},()=>({path:'seeds',namespace:'csp-seed-fixture'}));
+  build.onLoad({filter:/.*/,namespace:'csp-seed-fixture'},()=>({contents:'export const rupSeedText=JSON.stringify({sources:[],records:[]});export async function loadSeeds(){}'}));
   build.onResolve({filter:/\/storage(\.ts)?$/},()=>({path:'storage',namespace:'csp-storage-fixture'}));
   build.onLoad({filter:/.*/,namespace:'csp-storage-fixture'},()=>({contents:'export const db={};export const bucket={};'}));
   build.onResolve({filter:/\/(store|agents-store)(\.ts)?$/},a=>({path:a.path.split('/').at(-1)!.replace('.ts',''),namespace:'csp-test'}));
