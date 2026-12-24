@@ -8,7 +8,7 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  const objects=new Map<string,string>();
  const event={id:'one',name:'AGENT FICTIF',agentId:'FA0011',kind:'avancement',effective:'2026-01-01',selected:true,approved:true,recordedBefore:{gf:8,nr:120,agency:'Agence A'},recordedAfter:{gf:8,nr:125,agency:'Agence A'}};
  const documents=[{id:'csp-fictif-1',name:'Document fictif',date:'2026-03-01',status:'validated',created:'2026-03-01T10:00:00Z',detail:JSON.stringify({kind:'csp',documentType:'rd',events:[event]})}];
- const calls:any[]=[];const allocations:any[]=[];const accounting:any[]=[];
+ const calls:any[]=[];const allocations:any[]=[];const accounting:any[]=[];const manualMovements:any[]=[];
  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Paris',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
  const currentYear=Number(today.slice(0,4));
  const currentRupDate=currentYear+'-11-30',recentIndividualDate=today>=currentRupDate?currentYear+'-09-30':today;
@@ -24,7 +24,7 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  ]};
  const rupImports=[{id:'rup-import-fictif',name:'RUP fictif importé',date:'2024-12-31',status:'validated',count:3,detail:JSON.stringify({kind:'rup'})},{id:'rup-current-fictif',name:'RUP fictif de novembre',date:currentRupDate,status:'validated',count:2,detail:JSON.stringify({kind:'rup'})}];
  const rupObjects=new Map([['agents/rup-import-fictif/records.json',JSON.stringify([{nni:'ZA0004',agence:'Agence C'},{nni:'ZA0004',agence:'Agence C'},{nni:'ZA0005',agence:'Agence B'}])],['agents/rup-current-fictif/records.json',JSON.stringify([{nni:'ZA0006',agence:'Agence B'},{nni:'ZA0007',agence:'Agence B'}])]]);
- (globalThis as any).__nrBudgetFixture={objects,documents,calls,today,recentIndividualDate,archive,rupImports,rupObjects,allocations,accounting};
+ (globalThis as any).__nrBudgetFixture={objects,documents,calls,today,recentIndividualDate,archive,rupImports,rupObjects,allocations,accounting,manualMovements,manualEnabled:false};
  const bundle=await build({entryPoints:[new URL('../src/app/api/csp/route.ts',import.meta.url).pathname],bundle:true,write:false,platform:'node',format:'esm',plugins:[{name:'nr-budget-fixture',setup(build){
   build.onResolve({filter:/\/(store|agents-store)(\.ts)?$/},a=>({path:a.path.split('/').at(-1)!.replace('.ts',''),namespace:'nr-fixture'}));
   build.onResolve({filter:/\/seeds(\.ts)?$/},()=>({path:'seeds',namespace:'nr-seed-fixture'}));
@@ -55,14 +55,15 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
     {agentId:'fict-a',nni:'fict-a',source:'earlier-2024',agency:'Agence A'},
     {agentId:'fict-b',nni:'fict-b',source:'current',agency:'Agence A'},
     {agentId:'fict-c',nni:'fict-c',source:'projected',agency:'Agence B'},
-    {id:'fict-old',agentId:'Z00007',nni:'Z00007',name:'AGENT FICTIF C',source:'old-2022',agency:'Agence A',gf:7,nr:110,row:1}
+    {id:'fict-old',agentId:'Z00007',nni:'Z00007',name:'AGENT FICTIF C',source:'old-2022',agency:'Agence A',gf:7,nr:110,row:1},
+    ...(globalThis.__nrBudgetFixture.manualEnabled?[{id:'fict-manual',agentId:'ZX2198',nni:'ZX2198',name:'AGENT FICTIF RECLASSEMENT',source:'annual',agency:'Agence fictive D',gf:8,nr:120,row:2}]:[])
    ],events:[],issues:[],updated:''}};}
   `:`
    export function resources(){const objects=globalThis.__nrBudgetFixture.objects;return {db:{prepare(query){return {args:[],bind(...args){this.args=args;return this;},async run(){const f=globalThis.__nrBudgetFixture;if(query.includes("'nr_accounting'")){
      if(query.startsWith('INSERT')){const [id,agent,source,note,created]=this.args;if(f.accounting.some(r=>r.id===id))return {meta:{changes:0}};f.accounting.push({id,agent,source,note,created});}
      else if(query.startsWith('UPDATE')){const [note,id,source,previous]=this.args;const r=f.accounting.find(r=>r.id===id&&r.source===source&&r.note===previous);if(!r)return {meta:{changes:0}};r.note=note;}
      else if(query.startsWith('DELETE')){const [id,source,previous]=this.args;const index=f.accounting.findIndex(r=>r.id===id&&r.source===source&&r.note===previous);if(index<0)return {meta:{changes:0}};f.accounting.splice(index,1);}
-    }else if(query.includes('INSERT INTO agent_decisions')){const [id,agent,note,created]=this.args;f.allocations=f.allocations.filter(r=>r.id!==id);f.allocations.push({id,agent,note,created});}return {meta:{changes:1}};},async all(){const fixture=globalThis.__nrBudgetFixture;return {results:query.includes('rup_source_exclusions')?[{source_id:'rup-excluded'}]:query.includes('WHERE date >=')?fixture.rupImports:query.includes('agent_imports')?fixture.documents:query.includes("kind='nr_allocation'")?fixture.allocations:query.includes("kind='nr_accounting'")?fixture.accounting.filter(r=>r.source===this.args[0]):[]};}};}},bucket:{
+    }else if(query.includes('INSERT INTO agent_decisions')&&this.args[2]==='manual_nr'){const [id,agent,kind,target,source,note,created]=this.args;if(f.manualMovements.some(r=>r.id===id))return {meta:{changes:0}};f.manualMovements.push({id,agent,kind,source,note,created});}else if(query.includes('INSERT INTO agent_decisions')){const [id,agent,note,created]=this.args;f.allocations=f.allocations.filter(r=>r.id!==id);f.allocations.push({id,agent,note,created});}return {meta:{changes:1}};},async all(){const fixture=globalThis.__nrBudgetFixture;return {results:query.includes('rup_source_exclusions')?[{source_id:'rup-excluded'}]:query.includes('WHERE date >=')?fixture.rupImports:query.includes('agent_imports')?fixture.documents:query.includes("kind='nr_allocation'")?fixture.allocations:query.includes("kind='nr_accounting'")?fixture.accounting.filter(r=>r.source===this.args[0]):query.includes("kind='manual_nr'")?fixture.manualMovements.filter(r=>!this.args.length||r.agent===this.args[0]):[]};}};}},bucket:{
     async get(key){return objects.has(key)?{json:async()=>JSON.parse(objects.get(key))}:globalThis.__nrBudgetFixture.rupObjects.has(key)?{json:async()=>JSON.parse(globalThis.__nrBudgetFixture.rupObjects.get(key))}:null;},
     async put(key,value){objects.set(key,value);}
    }};}
@@ -213,6 +214,32 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  assert.equal(editedAccount.nr,3);
  assert.equal((await accountingPatch({action:'delete-nr-accounting',year:accountYear,id:editedAccount.id,expectedUpdatedAt:editedAccount.updatedAt,confirmed:true})).status,200);
  assert.equal((await (await get('nrReport=1&year='+accountYear)).json()).totalAI,beforeAccount.totalAI);
+ // Manual reclassement uses the same standard salary movement as CSP.
+ (globalThis as any).__nrBudgetFixture.manualEnabled=true;
+ const manualEntry={agentId:'ZX2198',name:'AGENT FICTIF RECLASSEMENT',effective:'2026-03-01',gf:8,nrBefore:120,
+  movement:'reclassement',reason:'reclassement_document_indisponible',comment:'Reclassement fictif confirmé sans bordereau.'};
+ const manualRequest={action:'manual-nr',entry:manualEntry,confirmed:true};
+ const beforeManual=await (await get('nrReport=1&year=2026')).json();
+ assert.equal((await accountingPatch(manualRequest,'viewer')).status,403);
+ assert.equal((await accountingPatch({...manualRequest,confirmed:false})).status,400);
+ assert.equal((await accountingPatch({...manualRequest,entry:{...manualEntry,nrBefore:125}})).status,409);
+ assert.equal(manualMovements.length,0);
+ const acceptedManual=await accountingPatch(manualRequest);
+ assert.equal(acceptedManual.status,200,await acceptedManual.clone().text());
+ const transition=await acceptedManual.json();
+ assert.deepEqual([transition.gfFrom,transition.gfTo,transition.from,transition.to,transition.nrSteps,transition.movement],[8,9,120,130,2,'reclassement']);
+ assert.equal(manualMovements.length,1);
+ assert.equal(JSON.parse(manualMovements[0].note).accountingAgency,'Agence fictive D');
+ assert.equal((await accountingPatch(manualRequest)).status,409);
+ const afterManual=await (await get('nrReport=1&year=2026')).json();
+ assert.equal(afterManual.totalAI,beforeManual.totalAI+2);
+ assert.equal(afterManual.totalManual,beforeManual.totalManual+2);
+ const countedManual=afterManual.rows.find(r=>r.agentId===manualEntry.agentId);
+ assert.equal(countedManual.kind,'reclassement');
+ assert.equal(countedManual.nr,2);
+ assert.equal(countedManual.accountingAgency,'Agence fictive D');
+ const history=await (await get('manual=1')).json();
+ assert.equal(history.entries.find(r=>r.agentId===manualEntry.agentId).movement,'reclassement');
  delete (globalThis as any).__nrBudgetFixture;
 });
 
