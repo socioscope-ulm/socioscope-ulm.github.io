@@ -4,6 +4,10 @@ import test from 'node:test';import assert from 'node:assert/strict';import {bui
 test('CSP API validates roles, previews without writes, saves one PDF, rejects incomplete decisions and protects concurrent changes',async()=>{
  const m={rows:[] as any[],puts:[] as string[],queries:[] as string[],identities:[] as any[],beforeUpdate:undefined as undefined|(()=>void)};(globalThis as any).__cspAPI=m;
  const b=await build({entryPoints:[new URL('../src/app/api/csp/route.ts',import.meta.url).pathname],bundle:true,write:false,platform:'node',format:'esm',plugins:[{name:'csp-fixture',setup(build){
+  // The production route also imports the Supabase purge/storage adapter; never
+  // bundle or contact real Postgres in this isolated API fixture.
+  build.onResolve({filter:/\/storage(\.ts)?$/},()=>({path:'storage',namespace:'csp-storage-fixture'}));
+  build.onLoad({filter:/.*/,namespace:'csp-storage-fixture'},()=>({contents:'export const db={};export const bucket={};'}));
   build.onResolve({filter:/\/(store|agents-store)(\.ts)?$/},a=>({path:a.path.split('/').at(-1)!.replace('.ts',''),namespace:'csp-test'}));
   build.onLoad({filter:/.*/,namespace:'csp-test'},a=>({resolveDir:new URL('..',import.meta.url).pathname,contents:a.path==='agents-store'?`
    import {accessError} from '${new URL('../src/lib/access.ts',import.meta.url).pathname}';
