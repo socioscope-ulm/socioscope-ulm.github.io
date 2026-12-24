@@ -8,7 +8,7 @@ const invalid=(message:string)=>Object.assign(Error(message),{status:400});
 export function correctionEvents(row:any,event:CspEvent){
  const saved:CspEvent[]=row.detail.events||[];
  const old=saved.find(e=>e.id===event.id);
- if(!old||!validateCspEvent(event)||old.kind!==event.kind||!!old.candidacy!==!!event.candidacy)throw invalid('Décision absente ou type de décision modifié.');
+ if(!old||old.cancellation||!validateCspEvent(event)||old.kind!==event.kind||!!old.candidacy!==!!event.candidacy)throw invalid('Décision absente ou type de décision modifié.');
  if(old.acknowledgedByDocument||old.acknowledgedByRD)throw invalid('Corriger la décision dans son document d’origine.');
  const draft=preserveApproved([event],[],false)[0];
  return saved.map(e=>e.id===event.id?draft:row.status==='validated'&&!row.detail.perEventValidation&&e.selected?{...e,approved:true}:e);
@@ -49,3 +49,4 @@ export function planCspCorrection(data:AgentData,rows:any[],row:any,event:CspEve
  const state=(p:any)=>p.data.records.filter((r:any)=>r.source==='csp-current'&&identities.has(r.agentId)).map((r:any)=>({agentId:r.agentId,name:r.name,gf:r.gf,nr:r.nr,agency:r.agency,job:r.job})).sort((a:any,b:any)=>a.agentId.localeCompare(b.agentId));
  return {events:stored,decision,impact:{before:state(before),after:state(after)},original:row.detail.events.find((e:CspEvent)=>e.id===event.id)};
 }
+

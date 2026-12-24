@@ -8,7 +8,7 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  const objects=new Map<string,string>();
  const event={id:'one',name:'AGENT FICTIF',agentId:'FA0011',kind:'avancement',effective:'2026-01-01',selected:true,approved:true,recordedBefore:{gf:8,nr:120,agency:'Agence A'},recordedAfter:{gf:8,nr:125,agency:'Agence A'}};
  const documents=[{id:'csp-fictif-1',name:'Document fictif',date:'2026-03-01',status:'validated',created:'2026-03-01T10:00:00Z',detail:JSON.stringify({kind:'csp',documentType:'rd',events:[event]})}];
- const calls:any[]=[];const allocations:any[]=[];const accounting:any[]=[];const manualMovements:any[]=[];
+ const calls:any[]=[];const allocations:any[]=[];const accounting:any[]=[];const manualMovements:any[]=[];const cancellations:any[]=[];
  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Paris',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
  const currentYear=Number(today.slice(0,4));
  const currentRupDate=currentYear+'-11-30',recentIndividualDate=today>=currentRupDate?currentYear+'-09-30':today;
@@ -24,7 +24,7 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  ]};
  const rupImports=[{id:'rup-import-fictif',name:'RUP fictif importé',date:'2024-12-31',status:'validated',count:3,detail:JSON.stringify({kind:'rup'})},{id:'rup-current-fictif',name:'RUP fictif de novembre',date:currentRupDate,status:'validated',count:2,detail:JSON.stringify({kind:'rup'})}];
  const rupObjects=new Map([['agents/rup-import-fictif/records.json',JSON.stringify([{nni:'ZA0004',agence:'Agence C'},{nni:'ZA0004',agence:'Agence C'},{nni:'ZA0005',agence:'Agence B'}])],['agents/rup-current-fictif/records.json',JSON.stringify([{nni:'ZA0006',agence:'Agence B'},{nni:'ZA0007',agence:'Agence B'}])]]);
- (globalThis as any).__nrBudgetFixture={objects,documents,calls,today,recentIndividualDate,archive,rupImports,rupObjects,allocations,accounting,manualMovements,manualEnabled:false};
+ (globalThis as any).__nrBudgetFixture={objects,documents,calls,today,recentIndividualDate,archive,rupImports,rupObjects,allocations,accounting,manualMovements,cancellations,manualEnabled:false,cancellationEnabled:false};
  const bundle=await build({entryPoints:[new URL('../src/app/api/csp/route.ts',import.meta.url).pathname],bundle:true,write:false,platform:'node',format:'esm',plugins:[{name:'nr-budget-fixture',setup(build){
   build.onResolve({filter:/\/(store|agents-store)(\.ts)?$/},a=>({path:a.path.split('/').at(-1)!.replace('.ts',''),namespace:'nr-fixture'}));
   build.onResolve({filter:/\/seeds(\.ts)?$/},()=>({path:'seeds',namespace:'nr-seed-fixture'}));
@@ -36,14 +36,14 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
    export async function agentAuth(req,write=false){const error=accessError(req,write);if(error)throw Object.assign(Error((await error.json()).error),{status:error.status});}
    export const agentError=e=>Response.json({error:e.message},{status:e.status||500});
    export async function cspIdentityData(data){return data;}
-   export async function agentData(...args){globalThis.__nrBudgetFixture.calls.push(args);return {decisions:[],cspImports:[{id:'csp-rolling-fictif',name:'CSP fictive',date:'2022-12-01',status:'validated',documentType:'rd',events:[{id:'rolling-mutation',agentId:'Z00007',name:'AGENT FICTIF C',kind:'mutation',effective:'2022-12-01',selected:true,approved:true,page:1,gfDelta:0,gfBefore:7,gfAfter:7,nrBefore:110,nrAfter:110,agency:'Agence C'}]}],data:{sources:[
+   export async function agentData(...args){globalThis.__nrBudgetFixture.calls.push(args);return {decisions:[],cspImports:[{id:'csp-rolling-fictif',name:'CSP fictive',date:'2022-12-01',status:'validated',documentType:'rd',events:[{id:'rolling-mutation',agentId:'Z00007',name:'AGENT FICTIF C',kind:'mutation',effective:'2022-12-01',selected:true,approved:true,page:1,gfDelta:0,gfBefore:7,gfAfter:7,nrBefore:110,nrAfter:110,agency:'Agence C'}]},...(globalThis.__nrBudgetFixture.cancellationEnabled?globalThis.__nrBudgetFixture.documents.map(d=>({...d,events:JSON.parse(d.detail).events})):[])],data:{sources:[
     {id:'annual',primary:true,date:'2025-12-31',label:'Photographie fictive'},
     {id:'old-2022',primary:true,date:'2022-10-31',label:'Fichier individuel fictif ancien'},
     {id:'earlier-2024',primary:true,date:'2024-06-30',label:'Photographie fictive ancienne'},
     {id:'older',primary:true,date:'2024-12-30',label:'Photographie antérieure fictive'},
     {id:'partial-2024',primary:false,status:'validated',date:'2024-12-31',label:'Photographie partielle fictive'},
     {id:'disabled-2024',primary:true,status:'disabled',date:'2024-12-31',label:'Photographie désactivée fictive'},
-    {id:'current',primary:true,date:globalThis.__nrBudgetFixture.recentIndividualDate,label:'Fichier individuel fictif courant'},
+    {id:'current',primary:true,date:globalThis.__nrBudgetFixture.recentIndividualDate,label:'Fichier individuel fictif courant',...(globalThis.__nrBudgetFixture.cancellationEnabled?{status:'disabled'}:{})},
     {id:'projected',primary:true,kind:'csp',date:globalThis.__nrBudgetFixture.today,label:'Projection fictive'},
     {id:'future',primary:true,date:'2100-12-31',label:'Fichier futur fictif'},
     {id:'partial',primary:false,status:'validated',date:'2023-12-31',label:'Photographie partielle fictive'}
@@ -56,14 +56,15 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
     {agentId:'fict-b',nni:'fict-b',source:'current',agency:'Agence A'},
     {agentId:'fict-c',nni:'fict-c',source:'projected',agency:'Agence B'},
     {id:'fict-old',agentId:'Z00007',nni:'Z00007',name:'AGENT FICTIF C',source:'old-2022',agency:'Agence A',gf:7,nr:110,row:1},
-    ...(globalThis.__nrBudgetFixture.manualEnabled?[{id:'fict-manual',agentId:'ZX2198',nni:'ZX2198',name:'AGENT FICTIF RECLASSEMENT',source:'annual',agency:'Agence fictive D',gf:8,nr:120,row:2}]:[])
+    ...(globalThis.__nrBudgetFixture.manualEnabled?[{id:'fict-manual',agentId:'ZX2198',nni:'ZX2198',name:'AGENT FICTIF RECLASSEMENT',source:'annual',agency:'Agence fictive D',gf:8,nr:120,row:2}]:[]),
+    ...(globalThis.__nrBudgetFixture.cancellationEnabled?[{id:'fict-cancel',agentId:'A12345',nni:'A12345',name:'AGENT FICTIF ANNULATION',source:'annual',agency:'Agence fictive D',gf:8,nr:120,row:3}]:[])
    ],events:[],issues:[],updated:''}};}
   `:`
-   export function resources(){const objects=globalThis.__nrBudgetFixture.objects;return {db:{prepare(query){return {args:[],bind(...args){this.args=args;return this;},async run(){const f=globalThis.__nrBudgetFixture;if(query.includes("'nr_accounting'")){
+   export function resources(){const objects=globalThis.__nrBudgetFixture.objects;return {db:{async transaction(work){return work(this);},prepare(query){return {args:[],bind(...args){this.args=args;return this;},async run(){const f=globalThis.__nrBudgetFixture;if(query.includes("'nr_accounting'")){
      if(query.startsWith('INSERT')){const [id,agent,source,note,created]=this.args;if(f.accounting.some(r=>r.id===id))return {meta:{changes:0}};f.accounting.push({id,agent,source,note,created});}
      else if(query.startsWith('UPDATE')){const [note,id,source,previous]=this.args;const r=f.accounting.find(r=>r.id===id&&r.source===source&&r.note===previous);if(!r)return {meta:{changes:0}};r.note=note;}
      else if(query.startsWith('DELETE')){const [id,source,previous]=this.args;const index=f.accounting.findIndex(r=>r.id===id&&r.source===source&&r.note===previous);if(index<0)return {meta:{changes:0}};f.accounting.splice(index,1);}
-    }else if(query.includes('INSERT INTO agent_decisions')&&this.args[2]==='manual_nr'){const [id,agent,kind,target,source,note,created]=this.args;if(f.manualMovements.some(r=>r.id===id))return {meta:{changes:0}};f.manualMovements.push({id,agent,kind,source,note,created});}else if(query.includes('INSERT INTO agent_decisions')){const [id,agent,note,created]=this.args;f.allocations=f.allocations.filter(r=>r.id!==id);f.allocations.push({id,agent,note,created});}return {meta:{changes:1}};},async all(){const fixture=globalThis.__nrBudgetFixture;return {results:query.includes('rup_source_exclusions')?[{source_id:'rup-excluded'}]:query.includes('WHERE date >=')?fixture.rupImports:query.includes('agent_imports')?fixture.documents:query.includes("kind='nr_allocation'")?fixture.allocations:query.includes("kind='nr_accounting'")?fixture.accounting.filter(r=>r.source===this.args[0]):query.includes("kind='manual_nr'")?fixture.manualMovements.filter(r=>!this.args.length||r.agent===this.args[0]):[]};}};}},bucket:{
+    }else if(query.includes("'csp_cancellation'")&&query.startsWith('INSERT')){const [id,agent,note,created]=this.args;if(f.cancellations.some(r=>r.id===id))return {meta:{changes:0}};f.cancellations.push({id,agent,kind:'csp_cancellation',note,created});}else if(query.includes('INSERT INTO agent_decisions')&&this.args[2]==='manual_nr'){const [id,agent,kind,target,source,note,created]=this.args;if(f.manualMovements.some(r=>r.id===id))return {meta:{changes:0}};f.manualMovements.push({id,agent,kind,source,note,created});}else if(query.includes('INSERT INTO agent_decisions')){const [id,agent,note,created]=this.args;f.allocations=f.allocations.filter(r=>r.id!==id);f.allocations.push({id,agent,note,created});}return {meta:{changes:1}};},async all(){const fixture=globalThis.__nrBudgetFixture;return {results:query.includes('rup_source_exclusions')?[{source_id:'rup-excluded'}]:query.includes('WHERE date >=')?fixture.rupImports:query.includes('agent_imports')?fixture.documents:query.includes("kind='csp_cancellation'")?fixture.cancellations:query.includes("kind='nr_allocation'")?fixture.allocations:query.includes("kind='nr_accounting'")?fixture.accounting.filter(r=>r.source===this.args[0]):query.includes("kind='manual_nr'")?fixture.manualMovements.filter(r=>!this.args.length||r.agent===this.args[0]):[]};}};}},bucket:{
     async get(key){return objects.has(key)?{json:async()=>JSON.parse(objects.get(key))}:globalThis.__nrBudgetFixture.rupObjects.has(key)?{json:async()=>JSON.parse(globalThis.__nrBudgetFixture.rupObjects.get(key))}:null;},
     async put(key,value){objects.set(key,value);}
    }};}
@@ -217,7 +218,7 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  // Manual reclassement uses the same standard salary movement as CSP.
  (globalThis as any).__nrBudgetFixture.manualEnabled=true;
  const manualEntry={agentId:'ZX2198',name:'AGENT FICTIF RECLASSEMENT',effective:'2026-03-01',gf:8,nrBefore:120,
-  movement:'reclassement',reason:'reclassement_document_indisponible',comment:'Reclassement fictif confirmé sans bordereau.'};
+  movement:'reclassement',reason:'reclassement_document_indisponible',pot:'ordinary',comment:'Reclassement fictif confirmé ; un autre mouvement relève de l’égalité professionnelle.'};
  const manualRequest={action:'manual-nr',entry:manualEntry,confirmed:true};
  const beforeManual=await (await get('nrReport=1&year=2026')).json();
  assert.equal((await accountingPatch(manualRequest,'viewer')).status,403);
@@ -238,8 +239,64 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  assert.equal(countedManual.kind,'reclassement');
  assert.equal(countedManual.nr,2);
  assert.equal(countedManual.accountingAgency,'Agence fictive D');
+ assert.equal(countedManual.allocationConfirmed,true);
+ assert.equal(countedManual.potCounts.ordinary,2);
+ assert.equal(countedManual.potCounts.ega_pro,0);
+ assert.equal(JSON.parse(manualMovements[0].note).pot,'ordinary');
+ const reassignment={action:'set-nr-allocation',year:2026,rowId:countedManual.id,agentId:manualEntry.agentId,scope:'ulm',agency:'Agence fictive D',relatedAgency:'Agence fictive D',
+  reason:'Correction comptable fictive confirmée.',potCounts:{...countedManual.potCounts,ordinary:0,ega_pro:2},expectedNr:2};
+ assert.equal((await accountingPatch(reassignment)).status,200);
+ const editedManual=await (await get('nrReport=1&year=2026')).json();
+ assert.equal(editedManual.totalAI,beforeManual.totalAI);
+ assert.equal(editedManual.rows.find(r=>r.id===countedManual.id).potCounts.ega_pro,2);
+
  const history=await (await get('manual=1')).json();
  assert.equal(history.entries.find(r=>r.agentId===manualEntry.agentId).movement,'reclassement');
+ // A checked cancellation is atomic, keeps the original manual record,
+ // removes even its subsequent accounting reassignment and is admin-only.
+ (globalThis as any).__nrBudgetFixture.cancellationEnabled=true;
+ const cancelManual={action:'preview-cancellation',mode:'manual',id:transition.id,eventId:transition.id,reason:'Annulation fictive confirmée.'};
+ assert.equal((await accountingPatch(cancelManual,'viewer')).status,403);
+ const previewManual=await accountingPatch(cancelManual);
+ assert.equal(previewManual.status,200,await previewManual.clone().text());
+ const manualImpact=await previewManual.json();
+ assert.equal(manualImpact.impact.removedNR,2);
+ assert.equal(manualImpact.impact.before.nr,130);
+ assert.equal(manualImpact.impact.after.nr,120);
+ assert.equal((await accountingPatch({...cancelManual,action:'cancel-decision',confirmed:true,token:'stale'})).status,409);
+ assert.equal(cancellations.length,0);
+ assert.equal((await accountingPatch({...cancelManual,action:'cancel-decision',confirmed:true,token:manualImpact.token})).status,200);
+ assert.equal(manualMovements.length,1);
+ assert.equal(cancellations.length,1);
+ const afterCancelManual=await (await get('nrReport=1&year=2026')).json();
+ assert.equal(afterCancelManual.total,beforeManual.total);
+ assert.equal(afterCancelManual.potTotals.ega_pro,beforeManual.potTotals.ega_pro);
+ const canceledHistory=await (await get('manual=1')).json();
+ assert.equal(canceledHistory.entries.find(r=>r.id===transition.id).cancellation.reason,cancelManual.reason);
+ assert.equal((await accountingPatch(cancelManual)).status,409);
+ // Exact ODJ/RD duplicates and subsequent exact reimports cannot re-credit
+ // a cancelled official award, while another fictitious award remains.
+ const official={...event,id:'fict-cancel-award',agentId:'A12345',name:'AGENT FICTIF ANNULATION',effective:'2026-03-01',page:1,gfDelta:0,
+  gfBefore:8,gfAfter:8,nrBefore:120,nrAfter:125,nrSteps:1,agency:'Agence fictive D',recordedBefore:{gf:8,nr:120},recordedAfter:{gf:8,nr:125}};
+ const officialDoc={id:'csp-fict-cancel-rd',name:'RD fictif d’annulation',date:'2026-03-10',status:'validated',created:'2026-03-10T12:00:00Z',detail:JSON.stringify({kind:'csp',documentType:'rd',perEventValidation:true,events:[official]})};
+ const duplicate={...officialDoc,id:'csp-fict-cancel-odj',name:'ODJ fictif d’annulation',detail:JSON.stringify({kind:'csp',documentType:'cr',perEventValidation:true,events:[{...official,id:'fict-cancel-copy'}]})};
+ documents.push(officialDoc,duplicate);
+ const cancelOfficial={action:'preview-cancellation',mode:'csp',id:officialDoc.id,eventId:official.id,reason:'Annulation du bordereau fictif.'};
+ const checkedOfficial=await accountingPatch(cancelOfficial);
+ assert.equal(checkedOfficial.status,200,await checkedOfficial.clone().text());
+ const officialImpact=await checkedOfficial.json();
+ assert.equal(officialImpact.impact.removedNR,1);
+ assert.equal(officialImpact.impact.linked.length,2);
+ assert.equal((await accountingPatch({...cancelOfficial,action:'cancel-decision',confirmed:true,token:officialImpact.token})).status,200);
+ assert.equal(documents.find(d=>d.id===officialDoc.id).detail,officialDoc.detail);
+ const officialHistory=await (await get('id='+officialDoc.id)).json();
+ assert.equal(officialHistory.events[0].cancellation.reason,cancelOfficial.reason);
+ assert.equal(officialHistory.events[0].selected,false);
+ const freshCopy={...officialDoc,id:'csp-fict-cancel-later',date:'2026-04-10',detail:JSON.stringify({kind:'csp',documentType:'rd',events:[{...official,id:'fict-later-copy'}]})};
+ documents.push(freshCopy);
+ const afterCancelOfficial=await (await get('nrReport=1&year=2026')).json();
+ assert.equal(afterCancelOfficial.total,beforeManual.total);
+ assert.equal(afterCancelOfficial.rows.some(r=>r.agentId===official.agentId),false);
  delete (globalThis as any).__nrBudgetFixture;
 });
 
@@ -253,3 +310,4 @@ test('budget and current headcount reads bypass the agent result cache',async()=
  }
  assert.equal(computed,4);
 });
+

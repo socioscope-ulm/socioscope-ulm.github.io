@@ -1,11 +1,16 @@
 'use client';
 import {useEffect,useState} from 'react';
+import CspCancellationForm from './csp-cancellation';
+import type {CancellationStamp} from '../lib/csp-cancellation';
 import {ChevronRight,PenLine} from 'lucide-react';
+import {loadAgentCatalog} from '../lib/agent-catalog';
+import {NR_POT_LABELS,isNRWithoutAgency,type NRPot} from '../lib/csp-nr-report';
+import {NR_POTS} from '../lib/nr-allocation';
 import {manualNRReasons,manualNRReasonsForKind,manualNRKind,manualNRTransition,manualNRLabel,validateManualNR} from '../lib/csp-manual-nr';
 import type {ManualNRPayload,ManualNRReason,ManualNRKind} from '../lib/csp-manual-nr';
 const day=(v:string)=>v?new Intl.DateTimeFormat('fr-FR',{dateStyle:'medium',timeZone:'UTC'}).format(new Date(v+'T12:00:00Z')):'—';
-const initial:ManualNRPayload={movement:'avancement',agentId:'',name:'',effective:'',gf:0,nrBefore:0,reason:'document_indisponible',comment:''};
-type Stored=ManualNRPayload&{id:string;created:string;actor:string};
+const initial:ManualNRPayload={movement:'avancement',pot:'ordinary',agentId:'',name:'',effective:'',gf:0,nrBefore:0,reason:'document_indisponible',comment:''};
+type Stored=ManualNRPayload&{id:string;created:string;actor:string;cancellation?:CancellationStamp};
 type IdentityField='agentId'|'name';
 type IdentityCandidate={nni:string;name:string;agency:string};
 type IdentityQuery={field:IdentityField;value:string};
@@ -18,9 +23,24 @@ export default function CspManualNR({onSaved}:{onSaved:()=>void}){
  const [loading,setLoading]=useState(false);
  const [error,setError]=useState(''),[notice,setNotice]=useState('');
  const [refresh,setRefresh]=useState(0);
+ const [cancelTarget,setCancelTarget]=useState<Stored|null>(null);
+ const [opened,setOpened]=useState(false);
+ const [catalogAgencies,setCatalogAgencies]=useState<string[]|null>(null);
+ const [catalogError,setCatalogError]=useState(false);
  const [lookup,setLookup]=useState<IdentityQuery|null>(null);
  const [lookupResults,setLookupResults]=useState<IdentityResults|null>(null);
  const [selectedIdentity,setSelectedIdentity]=useState(false);
+ useEffect(()=>{
+  if(!opened||catalogAgencies!==null)return;
+  let active=true;setCatalogError(false);
+  loadAgentCatalog().then(data=>{
+   if(active){
+    if(!Array.isArray(data.agencies))throw Error('Catalogue invalide');
+    setCatalogAgencies([...new Set<string>(data.agencies.filter((v:unknown):v is string=>typeof v==='string'&&!isNRWithoutAgency({agency:v,nr:1})))].sort((a,b)=>a.localeCompare(b,'fr')));
+   }
+  }).catch(()=>{if(active)setCatalogError(true);});
+  return()=>{active=false;};
+ },[opened,catalogAgencies]);
  const lookupActive=lookup!==null&&lookup.value.trim().length>=2;
  const visibleResults=lookupResults?.query===lookup?lookupResults:null;
  useEffect(()=>{
@@ -65,12 +85,12 @@ export default function CspManualNR({onSaved}:{onSaved:()=>void}){
  const change=(patch:Partial<ManualNRPayload>)=>{setEntry(v=>({...v,...patch}));setConfirmed(false);setNotice('');};
  const editIdentity=(field:IdentityField,value:string)=>{
   if(value===entry[field])return;
-  const patch:Partial<ManualNRPayload>=field==='agentId'?{agentId:value}:{name:value};
+  const patch:Partial<ManualNRPayload>=field==='agentId'?{agentId:value,attributingAgency:undefined}:{name:value,attributingAgency:undefined};
   if(selectedIdentity){if(field==='agentId')patch.name='';else patch.agentId='';}
   setSelectedIdentity(false);change(patch);setLookup({field,value});setLookupResults(null);
  };
  const chooseIdentity=(row:IdentityCandidate)=>{
-  change({agentId:row.nni,name:row.name});setSelectedIdentity(true);setLookup(null);setLookupResults(null);
+  change({agentId:row.nni,name:row.name,attributingAgency:undefined});setSelectedIdentity(true);setLookup(null);setLookupResults(null);
  };
  const kind=manualNRKind(entry),transition=manualNRTransition(entry),label=manualNRLabel(entry);
  const changeKind=(movement:ManualNRKind)=>change({movement,reason:movement==='reclassement'?'reclassement_document_indisponible':'document_indisponible',arrivalConfirmed:false,arrivalAgency:undefined,arrivalEffective:undefined});
@@ -81,11 +101,11 @@ export default function CspManualNR({onSaved}:{onSaved:()=>void}){
    const r=await fetch('/api/csp',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'manual-nr',entry,confirmed:true})});
    const b=await r.json().catch(()=>null);
    if(!r.ok||b?.ok!==true)throw Error(b?.error||'Mouvement non enregistré.');
-   setNotice(label+' enregistré au '+day(entry.effective)+' : GF '+(b.gfFrom??transition.gfBefore)+' → '+(b.gfTo??transition.gfAfter)+' · NR '+b.from+' → '+b.to+'. '+(entry.arrivalConfirmed?'Arrivée provisoire ULM au '+day(entry.arrivalEffective!)+' ; le bordereau officiel reste à confirmer. ':'')+'Cette décision est distincte des bordereaux CSP officiels.');
+   setNotice(label+' enregistré au '+day(entry.effective)+' : GF '+(b.gfFrom??transition.gfBefore)+' → '+(b.gfTo??transition.gfAfter)+' · NR '+b.from+' → '+b.to+'. '+(entry.arrivalConfirmed?'Arrivée provisoire ULM au '+day(entry.arrivalEffective!)+' ; le bordereau officiel reste à confirmer. ':'')+(entry.pot?'Pot : '+NR_POT_LABELS[entry.pot]+'. ':'')+'Cette décision est distincte des bordereaux CSP officiels.');
    setEntry({...initial});setLookup(null);setLookupResults(null);setSelectedIdentity(false);setConfirmed(false);setRefresh(x=>x+1);onSaved();
   }catch(e){setError((e as Error).message);}finally{setLoading(false);}
  };
- return <details className="document-folder csp-subsection" aria-label="Avancement NR manuel">
+ return <details className="document-folder csp-subsection" aria-label="Avancement NR manuel" onToggle={e=>setOpened(e.currentTarget.open)}>
   <summary><ChevronRight size={16} className="folder-chevron"/><PenLine size={20}/><strong>Avancement / reclassement manuel</strong><span className="badge">Saisie exceptionnelle</span></summary>
   <div className="document-folder-content"><section className="panel">
   <div className="panel-heading"><div><h2>Enregistrer un mouvement manuel</h2>
@@ -113,19 +133,24 @@ export default function CspManualNR({onSaved}:{onSaved:()=>void}){
    <label>NR avant<input type="number" min={5} max={kind==='reclassement'?985:990} step={5} value={entry.nrBefore||''} onChange={e=>change({nrBefore:Number(e.target.value)})}/></label>
    <label>NR après (calculé)<input readOnly value={entry.nrBefore?transition.nrAfter:''} aria-label="NR après, calculé automatiquement"/></label>
    <label>Motif du mouvement<select value={entry.reason} onChange={e=>change({reason:e.target.value as ManualNRReason})}>{manualNRReasonsForKind(kind).map(value=><option key={value} value={value}>{manualNRReasons[value]}</option>)}</select></label>
+   <label>Pot de NR<select value={entry.pot||'ordinary'} onChange={e=>change({pot:e.target.value as NRPot,attributingAgency:undefined})}>{NR_POTS.map(p=><option key={p} value={p}>{NR_POT_LABELS[p]}</option>)}</select></label>
+   {entry.pot==='ordinary'&&<label>Agence attributaire (AI)<select value={entry.attributingAgency||''} onChange={e=>change({attributingAgency:e.target.value||undefined})}><option value="">Automatique — agence de rattachement confirmée</option>{(catalogAgencies||[]).map(agency=><option key={agency} value={agency}>{agency}</option>)}</select>{catalogError&&<small>Liste des agences indisponible : l’agence automatique reste utilisable. Vous pourrez modifier l’imputation dans le Bilan de NR.</small>}</label>}
+   <small style={{gridColumn:'1 / -1'}}>Le pot choisi s’applique à tous les NR de ce mouvement, indépendamment de l’observation. Vous pourrez le modifier ou répartir les NR entre plusieurs pots dans le Bilan de NR.</small>
    <label>Observation obligatoire (20 caractères minimum)<textarea value={entry.comment} maxLength={500} rows={3} onChange={e=>change({comment:e.target.value})} placeholder="Expliquer la situation vérifiée et l'absence éventuelle de bordereau."/></label>
   </div>
   {kind==='avancement'&&<div className="notice"><p><b>Dates indépendantes :</b> l’avancement au choix conserve sa date d’effet du 1er janvier. Si l’agent arrive ensuite dans l’ULM, l’avancement antérieur est repris lors de son arrivée, sans prétendre qu’il était présent dans l’unité dès janvier.</p><label className="check-label"><input type="checkbox" checked={!!entry.arrivalConfirmed} onChange={e=>change({arrivalConfirmed:e.target.checked,arrivalEffective:e.target.checked?(entry.arrivalEffective||''):undefined,arrivalAgency:e.target.checked?(entry.arrivalAgency||''):undefined})}/>Confirmer provisoirement l’arrivée de cet agent dans l’ULM à une autre date (en attente de confirmation du bordereau officiel).</label>{entry.arrivalConfirmed&&<div className="csp-editor"><label>Date réelle d’arrivée dans l’ULM<input type="date" value={entry.arrivalEffective||''} min={entry.effective} onChange={e=>change({arrivalEffective:e.target.value})}/></label><label>Agence d’arrivée<input value={entry.arrivalAgency||''} maxLength={180} onChange={e=>change({arrivalAgency:e.target.value})} placeholder="Agence de destination"/></label></div>}</div>}
   {kind==='reclassement'&&<p className="filter-note">Le reclassement doit s’appuyer sur une présence confirmée à sa date d’effet. Si une mutation manque, régulariser cette arrivée avant le reclassement.</p>}
-  <label className="check-label"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>Je confirme le NNI, le GF, le NR de départ, le motif et la date d’effet du mouvement. {kind==='avancement'?'Si une arrivée provisoire est indiquée, je confirme sa date distincte, sans valider le bordereau officiel.':''}</label>
+  <label className="check-label"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>Je confirme le NNI, le GF, le NR de départ, le motif, le pot de NR et la date d’effet du mouvement. {kind==='avancement'?'Si une arrivée provisoire est indiquée, je confirme sa date distincte, sans valider le bordereau officiel.':''}</label>
   <button type="button" className="btn primary" disabled={loading||!valid} onClick={()=>void save()}>{loading?'Vérification…':kind==='reclassement'?'Vérifier la chaîne et enregistrer +1 GF / +2 NR':'Vérifier la chaîne et enregistrer +1 NR'}</button>
   {error&&<p role="alert" className="notice">{error}</p>}
   {notice&&<p role="status" className="notice">{notice}</p>}
   <details><summary>Historique des mouvements manuels ({rows.length})</summary>
-   {rows.length?<div className="table-scroll"><table><thead><tr><th>Agent</th><th>Effet</th><th>Type</th><th>GF / NR</th><th>Motif</th><th>Enregistrement</th></tr></thead><tbody>
-    {rows.map(row=><tr key={row.id}><td>{row.name}</td><td>{day(row.effective)}{row.arrivalConfirmed&&<small>Arrivée provisoire ULM : {day(row.arrivalEffective||'')}</small>}</td><td>{manualNRLabel(row)}</td><td>GF {row.gf} → {manualNRTransition(row).gfAfter}<br/>NR {row.nrBefore} → {manualNRTransition(row).nrAfter}</td><td>{manualNRReasons[row.reason]}<small>{row.comment}</small></td><td>{day(row.created.slice(0,10))}<small>{row.actor}</small></td></tr>)}
+   {cancelTarget&&<CspCancellationForm key={cancelTarget.id} target={{mode:'manual',id:cancelTarget.id,eventId:cancelTarget.id,name:cancelTarget.name}} onClose={()=>setCancelTarget(null)} onSaved={()=>{setCancelTarget(null);setNotice('Mouvement annulé. La situation individuelle et le bilan de NR sont actualisés.');setRefresh(x=>x+1);onSaved();}}/>}
+   {rows.length?<div className="table-scroll"><table><thead><tr><th>Agent</th><th>Effet</th><th>Type</th><th>GF / NR</th><th>Motif</th><th>Pot choisi à la saisie</th><th>Enregistrement</th><th>État / action</th></tr></thead><tbody>
+    {rows.map(row=><tr key={row.id}><td>{row.name}</td><td>{day(row.effective)}{row.arrivalConfirmed&&<small>Arrivée provisoire ULM : {day(row.arrivalEffective||'')}</small>}</td><td>{manualNRLabel(row)}</td><td>GF {row.gf} → {manualNRTransition(row).gfAfter}<br/>NR {row.nrBefore} → {manualNRTransition(row).nrAfter}</td><td>{manualNRReasons[row.reason]}<small>{row.comment}</small></td><td>{row.pot?NR_POT_LABELS[row.pot]:'Automatique (voir bilan)'}</td><td>{day(row.created.slice(0,10))}<small>{row.actor}</small></td><td>{row.cancellation?<><span className="badge amber">Annulé</span><small>{day(row.cancellation.created.slice(0,10))} · {row.cancellation.reason}</small><small>{row.cancellation.actor}</small></>:<button type="button" className="btn" disabled={!!cancelTarget||loading} onClick={()=>setCancelTarget(row)}>Annuler le mouvement</button>}</td></tr>)}
    </tbody></table></div>:<p>Aucun mouvement manuel enregistré.</p>}
   </details>
  </section></div>
  </details>;
 }
+

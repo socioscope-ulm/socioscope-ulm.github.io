@@ -312,9 +312,9 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
    const signature=JSON.stringify([agentId||normalized(e.name),e.kind,e.effective,beforeNR,afterNR,nr,beforeGF,afterGF]);
    const already=signatures.get(signature);
    if(already){
-    // If a later official document proves the same manual reclassement,
-    // preserve its manual allocation ID, without adding the 2 NR again.
-    if(doc.manual&&e.kind==='reclassement'&&already.source==='csp'){
+    // If a later official document proves the same manual salary movement,
+    // preserve its manual allocation ID, without adding the NR again.
+    if(doc.manual&&['avancement','reclassement'].includes(e.kind)&&already.source==='csp'){
      already.reconciledRowIds=[...new Set([...(already.reconciledRowIds||[]),doc.id+':'+e.id])];
      if(isNRWithoutAgency(already)&&!isNRWithoutAgency({nr,agency:agencyOf(e)}))already.agency=agencyOf(e);
     }
@@ -483,4 +483,5 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
  const totalManual=counted.filter(r=>r.source==='manual').reduce((s,r)=>s+r.nr!,0);
  return {year,rows,totalCsp,totalManual,total:totalCsp+totalManual,toVerify:rows.filter(r=>r.nr===null).length,agents:new Set(counted.map(r=>r.agentId||normalized(r.name))).size};
 }
+
 

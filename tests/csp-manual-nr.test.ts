@@ -250,3 +250,51 @@ test('a same-day separate manual advancement and reclassement respect the explic
  assert.equal(current?.gf,9);
  assert.equal(current?.nr,135);
 });
+
+
+test('the manually selected pot takes precedence over observations, while later accounting edits remain authoritative',async()=>{
+ const {manualNRInitialAllocation}=await import('../src/lib/csp-manual-nr.ts');
+ const {calculateNRReport}=await import('../src/lib/csp-nr-report.ts');
+ const {applyNRScopes,emptyNRPots}=await import('../src/lib/nr-allocation.ts');
+ const record={...entry,id:'fict-pot-choice',created:'2026-09-10T12:00:00Z',actor:'administrateur fictif',
+  pot:'ordinary' as const,accountingAgency:'AGENCE FICTIVE',attributingAgency:'AUTRE AGENCE FICTIVE',
+  comment:'Observation fictive : un autre mouvement relève de l’égalité professionnelle.'};
+ assert.equal(validateManualNR(record),true);
+ assert.equal(validateManualNR({...record,pot:'invalide'}),false);
+ const document={...manualNRImport(record),manual:true};
+ const report=calculateNRReport([document],2026);
+ assert.equal(report.rows[0].pot,'ega_pro');
+ const initial=manualNRInitialAllocation(record)!;
+ const selected=applyNRScopes(report,[],[initial]);
+ assert.equal(selected.totalAI,1);
+ assert.equal(selected.potTotals.ega_pro,0);
+ assert.equal(selected.rows[0].accountingAgency,'AUTRE AGENCE FICTIVE');
+ assert.equal(selected.rows[0].allocationConfirmed,true);
+ const edited=applyNRScopes(report,[{...initial,potCounts:{...emptyNRPots(),ega_pro:1},reason:'Correction comptable fictive'}],[initial]);
+ assert.equal(edited.totalAI,0);
+ assert.equal(edited.potTotals.ega_pro,1);
+ const legacy={...record,pot:undefined};
+ assert.equal(manualNRInitialAllocation(legacy),null);
+ assert.equal(applyNRScopes(calculateNRReport([{...manualNRImport(legacy),manual:true}],2026),[]).potTotals.ega_pro,1);
+ const official={...document,id:'fict-rd-new',name:'RD fictif',date:'2026-10-10',manual:false,events:[{...document.events[0],id:'fict-rd-award',note:undefined}]};
+ const reconciled=calculateNRReport([document,official],2026);
+ assert.equal(reconciled.total,1);
+ assert.ok(reconciled.rows[0].reconciledRowIds?.includes(initial.rowId));
+ assert.equal(applyNRScopes(reconciled,[],[initial]).totalAI,1);
+ assert.equal(applyNRScopes(reconciled,[{...initial,rowId:reconciled.rows[0].id,potCounts:{...emptyNRPots(),ega_pro:1}}],[initial]).potTotals.ega_pro,1);
+});
+
+test('each configured pot accepts a manual reclassement and keeps exactly two NR',async()=>{
+ const {manualNRInitialAllocation}=await import('../src/lib/csp-manual-nr.ts');
+ const {calculateNRReport}=await import('../src/lib/csp-nr-report.ts');
+ const {applyNRScopes,NR_POTS}=await import('../src/lib/nr-allocation.ts');
+ for(const pot of NR_POTS){
+  const record={...entry,id:'fict-reclassement-pot',created:'2026-09-10T12:00:00Z',actor:'admin-fictif',
+   movement:'reclassement' as const,reason:'reclassement_regularisation' as const,pot,accountingAgency:'AGENCE FICTIVE'};
+  const doc={...manualNRImport(record),manual:true};
+  const initial=manualNRInitialAllocation(record)!;
+  const report=applyNRScopes(calculateNRReport([doc],2026),[],[initial]);
+  assert.equal(report.total,2);
+  assert.equal(report.potTotals[pot],2,pot);
+ }
+});
