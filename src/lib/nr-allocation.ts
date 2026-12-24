@@ -1,5 +1,7 @@
 import {isNRWithoutAgency,isNRSalaryRebalanceText,NR_POT_LABELS,NR_SPECIAL_POTS,type NRPot,type NRReportRow} from './csp-nr-report.ts';
 
+import type {NRAccountingEntry} from './nr-accounting.ts';
+
 export type NRAllocationScope='ulm'|'outside_ulm'|'to_clarify';
 export const NR_POTS=Object.keys(NR_POT_LABELS) as NRPot[];
 export type NRPotCounts=Record<NRPot,number>;
@@ -26,7 +28,7 @@ export type NRScopeOverride={
 };
 export type AccountedNRRow=NRReportRow&{
  allocationScope:NRAllocationScope;accountingAgency:string;relatedAgency:string;
- allocationReason:string;allocationConfirmed:boolean;potCounts:NRPotCounts;automaticPotCounts:NRPotCounts;allocationNeedsReview?:boolean;
+ allocationReason:string;allocationConfirmed:boolean;potCounts:NRPotCounts;automaticPotCounts:NRPotCounts;allocationNeedsReview?:boolean;accountingEntry?:NRAccountingEntry;
 };
 export type NRAccountingSummary={
  rows:AccountedNRRow[];totalUlm:number;totalOutside:number;totalToClarify:number;

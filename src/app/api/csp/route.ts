@@ -17,6 +17,7 @@ import {resources} from '../../../lib/store';
 import {cspKinds,cspKey,cspNonRetained,cspResolvedEvent,validateCspEvent,deduplicateCsp,validDate,latestAnnual,parisToday,projectCsp,CSP_SOURCE} from '../../../lib/csp';
 import {manualNRImport,validateManualNR,manualNRReasons} from '../../../lib/csp-manual-nr';
 import {calculateNRReport,isNRWithoutAgency} from '../../../lib/csp-nr-report';
+import {appendNRAccounting,cleanNRAccountingInput,decodeNRAccountingEntry,nrAccountingId,validateNRAccountingInput} from '../../../lib/nr-accounting';
 import {applyNRScopes,validNRPotCounts,scopeForPots,type NRScopeOverride} from '../../../lib/nr-allocation';
 import {snapshot,formattedSnapshot,normalizeNNI} from '../../../lib/agents';
 import {rupSeedText} from '../../../../server/seeds';
@@ -24,6 +25,16 @@ import type {RupData,RupRow} from '../../../lib/rup';
 import {aggregateNRHeadcounts,cleanNRBudget,emptyNRBudget,nrBudgetReferenceDate,nrBudgetReferenceWindow,rankNRReferenceDocuments,type NRReferenceDocument,isNRYearEndHeadcounts,summarizeNRDistribution,usesAutomaticNRDistribution,validNRYear,validateNRBudget} from '../../../lib/nr-budget';
 import type {CspEvent} from '../../../lib/csp';
 function fail(message:string,status=400):never{throw Object.assign(Error(message),{status});}
+const nrAccountingSource=(year:number)=>'bilan-nr-accounting:'+year;
+async function nrAccountingRows(year:number){
+ const rows=(await resources().db.prepare("SELECT id,agent,note FROM agent_decisions WHERE kind='nr_accounting' AND source=? ORDER BY created,id").bind(nrAccountingSource(year)).all<any>()).results;
+ return rows.map(row=>{
+  const entry=decodeNRAccountingEntry(row);
+  if(!entry||entry.year!==year)fail('Une restitution comptable enregistrée est illisible. Le bilan ne peut pas être calculé de façon fiable.',500);
+  return {row,entry};
+ });
+}
+
 const parse=(row:any)=>{let detail:any={};try{detail=JSON.parse(row.detail||'{}');}catch{}return {...row,detail,rawDetail:detail,rawDetailText:row.detail};};
 const metadata=(row:any)=>({id:row.id,name:row.name,date:row.date,status:row.status,automaticallyValidated:!!row.automaticallyValidated,count:row.count,documentType:row.detail.documentType==='cr'?'cr':'rd',created:row.created,duplicates:row.detail.duplicates||0,reports:row.detail.reports||[],unreadPages:cspUnreadPages(row.detail.reports).length,perEventValidation:!!row.detail.perEventValidation,candidateVersion:row.detail.candidateVersion||0,salaryCellsVersion:row.detail.salaryCellsVersion||0,corrections:(row.detail.corrections||[]).map((c:any)=>({eventId:c.eventId,reason:c.reason,at:c.at})),...cspProgress(row.status,row.detail)});
 async function imports(){const rows=acknowledgeCspDecisions((await resources().db.prepare('SELECT * FROM agent_imports WHERE id LIKE ? ORDER BY date,created,id').bind('csp-%').all<any>()).results.map(parse).filter(r=>r.detail.kind==='csp'));return rows.map(row=>({...row,automaticallyValidated:cspAutomaticCompletion(row,rows)}));}
@@ -137,7 +148,7 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
    }catch{/* Une saisie historique illisible ne bloque pas le bilan. */}
   }
   const overrides=(await resources().db.prepare("SELECT id,agent,note,created FROM agent_decisions WHERE kind='nr_allocation' ORDER BY created,id").all<any>()).results.flatMap(row=>{try{const entry=JSON.parse(row.note||'{}');return typeof entry.rowId==='string'&&entry.agentId===row.agent&&['ulm','outside_ulm','to_clarify'].includes(entry.scope)?[entry as NRScopeOverride]:[];}catch{return [];}});
-  const report=applyNRScopes(calculateNRReport(docs,year),overrides);
+  const report=appendNRAccounting(applyNRScopes(calculateNRReport(docs,year),overrides),(await nrAccountingRows(year)).map(r=>r.entry));
   return Response.json(distributionOnly?{distribution:summarizeNRDistribution(report)}:report,{headers:{'Cache-Control':'no-store'}});
  }
 
@@ -195,6 +206,34 @@ export async function PATCH(request:Request){try{
   }
   await resources().bucket.put('nr-budgets/'+budget.year+'.json',JSON.stringify(budget),{httpMetadata:{contentType:'application/json'}});
   return Response.json({ok:true,budget},{headers:{'Cache-Control':'no-store'}});
+ }
+ if(b.action==='save-nr-accounting'){
+  if(!validateNRAccountingInput(b.entry)||b.confirmed!==true)fail('Renseigner l’agent, l’année de restitution, la date de mutation initiale, les NR, l’agence attributaire et la justification. Confirmer l’absence d’avancement.');
+  const entry=cleanNRAccountingInput(b.entry),today=parisToday();
+  if(entry.year>Number(today.slice(0,4))||entry.loanDate>today||entry.restitutionDate>today)fail('Les dates comptables ne peuvent pas être futures.');
+  const id=nrAccountingId(entry),source=nrAccountingSource(entry.year),db=resources().db;
+  const previous=(await nrAccountingRows(entry.year)).find(r=>r.entry.id===id);
+  if(previous&&b.expectedUpdatedAt!==previous.entry.updatedAt||!previous&&b.expectedUpdatedAt!==undefined)fail('Ce prêt comporte déjà une restitution pour cette année, ou le mouvement a changé. Actualiser le bilan et modifier la ligne existante.',409);
+  if(!previous){
+   const {data,cspImports}=await agentData(true,entry.agentId,today,false);
+   const names=new Set([...data.records.filter(r=>r.agentId===entry.agentId).map(r=>r.name),...cspImports.flatMap(i=>i.events.filter(e=>e.agentId===entry.agentId).map(e=>e.name))].map(cspNameKey));
+   if(!names.has(cspNameKey(entry.name)))fail('Le NNI et le nom doivent correspondre à un agent identifié dans les sources de référence.');
+  }else if(cspNameKey(entry.name)!==cspNameKey(previous.entry.name))fail('L’identité du mouvement ne peut pas être changée. Supprimer la ligne puis créer une nouvelle restitution.');
+  const updatedAt=new Date().toISOString(),updatedBy=String(request.headers.get('oai-authenticated-user-email')||'administrateur').slice(0,200);
+  const note=JSON.stringify({...entry,updatedAt,updatedBy});
+  const result=previous?
+   await db.prepare("UPDATE agent_decisions SET note=? WHERE id=? AND kind='nr_accounting' AND source=? AND note=?").bind(note,id,source,previous.row.note).run():
+   await db.prepare("INSERT INTO agent_decisions (id,agent,kind,target,source,note,created) VALUES (?,?,'nr_accounting',NULL,?,?,?) ON CONFLICT(id) DO NOTHING").bind(id,entry.agentId,source,note,updatedAt).run();
+  if(result.meta.changes!==1)fail('Le mouvement a changé ou a déjà été enregistré. Actualiser le bilan.',409);
+  return Response.json({ok:true,id},{headers:{'Cache-Control':'no-store'}});
+ }
+ if(b.action==='delete-nr-accounting'){
+  if(!validNRYear(b.year)||typeof b.id!=='string'||typeof b.expectedUpdatedAt!=='string'||b.confirmed!==true)fail('Confirmer la suppression de la restitution comptable.');
+  const previous=(await nrAccountingRows(b.year)).find(r=>r.entry.id===b.id);
+  if(!previous||previous.entry.updatedAt!==b.expectedUpdatedAt)fail('Le mouvement a changé. Actualiser le bilan.',409);
+  const result=await resources().db.prepare("DELETE FROM agent_decisions WHERE id=? AND kind='nr_accounting' AND source=? AND note=?").bind(b.id,nrAccountingSource(b.year),previous.row.note).run();
+  if(result.meta.changes!==1)fail('Le mouvement a changé. Actualiser le bilan.',409);
+  return Response.json({ok:true},{headers:{'Cache-Control':'no-store'}});
  }
  if(b.action==='set-nr-allocation'){
   if(typeof b.rowId!=='string'||b.rowId.length>250||typeof b.agentId!=='string'||b.agentId.length>100||!['ulm','outside_ulm','to_clarify'].includes(b.scope)||typeof b.reason!=='string'||b.reason.trim().length<12||b.reason.length>500||typeof b.agency!=='string'||b.agency.length>180||typeof b.relatedAgency!=='string'||b.relatedAgency.length>180)fail('Classement NR invalide. Indiquer une origine, une agence et un motif explicite.');

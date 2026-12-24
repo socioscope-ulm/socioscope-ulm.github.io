@@ -14,9 +14,9 @@ export type NRReportDocument = {id:string;name:string;date:string;status:string;
 export type NRReportRow = {
  id:string;agentId:string;name:string;effective:string;agency:string;
  kind:string;motif:string;beforeNR:number|null;afterNR:number|null;
- beforeGF:number|null;afterGF:number|null;nr:number|null;source:'csp'|'manual';
+ beforeGF:number|null;afterGF:number|null;nr:number|null;source:'csp'|'manual'|'accounting';
  pot?:NRAutomaticPot;potEvidence?:string;
- documentId:string;document:string;meetingDate:string;supportingDocument?:string;reconciledRowIds?:string[];justification:'écart NR'|'nombre de NR déclaré'|'à vérifier';
+ documentId:string;document:string;meetingDate:string;supportingDocument?:string;reconciledRowIds?:string[];justification:'écart NR'|'nombre de NR déclaré'|'à vérifier'|'mouvement comptable';
 };
 const labels:Record<string,string>={avancement:'Avancement au choix',reclassement:'Reclassement',nomination:'Nomination',mesure:'Mesure salariale',posthume:'Avancement à titre posthume',mutation:'Mutation d’office'};
 const hasNR=(x:unknown):x is number=>typeof x==='number'&&Number.isInteger(x)&&x>=0&&x<=1000&&x%5===0;

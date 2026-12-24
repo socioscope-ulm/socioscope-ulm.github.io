@@ -4,6 +4,12 @@ import test from 'node:test';import assert from 'node:assert/strict';import {bui
 test('CSP API validates roles, previews without writes, saves one PDF, rejects incomplete decisions and protects concurrent changes',async()=>{
  const m={rows:[] as any[],puts:[] as string[],queries:[] as string[],identities:[] as any[],beforeUpdate:undefined as undefined|(()=>void)};(globalThis as any).__cspAPI=m;
  const b=await build({entryPoints:[new URL('../src/app/api/csp/route.ts',import.meta.url).pathname],bundle:true,write:false,platform:'node',format:'esm',plugins:[{name:'csp-fixture',setup(build){
+  // The production route also imports the Supabase purge/storage adapter; never
+  // bundle or contact real Postgres in this isolated API fixture.
+  build.onResolve({filter:/\/seeds(\.ts)?$/},()=>({path:'seeds',namespace:'csp-seed-fixture'}));
+  build.onLoad({filter:/.*/,namespace:'csp-seed-fixture'},()=>({contents:'export const rupSeedText=JSON.stringify({sources:[],records:[]});export async function loadSeeds(){}'}));
+  build.onResolve({filter:/\/storage(\.ts)?$/},()=>({path:'storage',namespace:'csp-storage-fixture'}));
+  build.onLoad({filter:/.*/,namespace:'csp-storage-fixture'},()=>({contents:'export const db={};export const bucket={};'}));
   build.onResolve({filter:/\/(store|agents-store)(\.ts)?$/},a=>({path:a.path.split('/').at(-1)!.replace('.ts',''),namespace:'csp-test'}));
   build.onLoad({filter:/.*/,namespace:'csp-test'},a=>({resolveDir:new URL('..',import.meta.url).pathname,contents:a.path==='agents-store'?`
    import {accessError} from '${new URL('../src/lib/access.ts',import.meta.url).pathname}';
@@ -15,6 +21,7 @@ test('CSP API validates roles, previews without writes, saves one PDF, rejects i
    export function resources(){const m=globalThis.__cspAPI;return {bucket:{async put(key){m.puts.push(key);}},db:{prepare(query){let args=[];const stmt={bind(...a){args=a;return stmt;},async all(){m.queries.push(query);return {results:m.rows};},async first(){m.queries.push(query);return query.includes('hash=')?m.rows.find(r=>r.hash===args[0]):m.rows.find(r=>r.id===args[0]);},async run(){m.queries.push(query);
     if(query.startsWith('INSERT')){const [id,name,hash,date,created,status,count,complete,detail]=args;m.rows.push({id,name,hash,date,created,status,count,complete,detail});return {meta:{changes:1}};}
     if(query.includes('SET detail=')){m.beforeUpdate?.();const [detail,status,count,id,oldStatus,oldDetail]=args;const r=m.rows.find(r=>r.id===id&&r.status===oldStatus&&r.detail===oldDetail);if(!r)return {meta:{changes:0}};Object.assign(r,{detail,status,count});return {meta:{changes:1}};}
+    if(query.includes('SET status=?')){const [status,id,oldStatus,oldDetail]=args;const r=m.rows.find(r=>r.id===id&&r.status===oldStatus&&r.detail===oldDetail);if(!r)return {meta:{changes:0}};r.status=status;return {meta:{changes:1}};}
     if(query.includes("SET status='disabled:validated'")){const r=m.rows.find(r=>r.id===args[0]&&r.status==='validated'&&r.detail===args[1]);if(!r)return {meta:{changes:0}};r.status='disabled:validated';return {meta:{changes:1}};}
     if(query.includes("SET status='review'")){const r=m.rows.find(r=>r.id===args[0]&&r.status===args[1]&&r.detail===args[2]);if(!r)return {meta:{changes:0}};r.status='review';return {meta:{changes:1}};}
     throw Error('Unexpected mutation '+query);
