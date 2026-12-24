@@ -7,6 +7,9 @@ on:
       - 'src/app/csp-nr-report.tsx'
       - 'src/app/csp-manual-nr.tsx'
       - 'src/lib/csp-manual-nr.ts'
+      - 'src/lib/csp-cancellation.ts'
+      - 'src/app/csp-cancellation.tsx'
+      - 'tests/csp-cancellation.test.ts'
       - 'tests/csp-manual-nr.test.ts'
       - 'src/lib/csp-nr-report.ts'
       - 'src/lib/nr-allocation.ts'
@@ -37,11 +40,12 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
       - name: Check NR accounting regression cases
-        run: node --experimental-strip-types --test tests/csp-nr-report.test.ts tests/nr-allocation.test.ts tests/nr-budget.test.ts tests/nr-budget-api.test.ts tests/nr-accounting.test.ts tests/nr-report-export.test.ts tests/csp-manual-nr.test.ts
+        run: node --experimental-strip-types --test tests/csp-nr-report.test.ts tests/nr-allocation.test.ts tests/nr-budget.test.ts tests/nr-budget-api.test.ts tests/nr-accounting.test.ts tests/nr-report-export.test.ts tests/csp-manual-nr.test.ts tests/csp-cancellation.test.ts
       - name: Verify existing CSP integration
         run: node --experimental-strip-types --test tests/csp.test.ts tests/csp-api.test.ts
       - name: Build front-end
         run: npm run build
       - name: Verify server bundle without deployment
         run: node scripts/build-server.mjs
+
 

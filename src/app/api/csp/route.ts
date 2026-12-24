@@ -15,6 +15,7 @@ import {activeCspEvents,cspProgress,preserveApproved,restoreExcludedCsp,setCspCa
 import {agentAuth,agentData,cspIdentityData,agentError} from '../../../lib/agents-store';
 import {resources} from '../../../lib/store';
 import {cspKinds,cspKey,cspNonRetained,cspResolvedEvent,validateCspEvent,deduplicateCsp,validDate,latestAnnual,parisToday,projectCsp,CSP_SOURCE} from '../../../lib/csp';
+import {applyCspCancellations,cancellationsFromRows,maskCspRows,planCspCancellation,type CspCancellation} from '../../../lib/csp-cancellation';
 import {manualNRImport,validateManualNR,manualNRReasons,manualNRTransition,manualNRLabel,manualNRAlreadyRegistered,manualNRKind,manualNRInitialAllocation} from '../../../lib/csp-manual-nr';
 import {calculateNRReport,isNRWithoutAgency} from '../../../lib/csp-nr-report';
 import {appendNRAccounting,cleanNRAccountingInput,decodeNRAccountingEntry,nrAccountingId,validateNRAccountingInput} from '../../../lib/nr-accounting';
@@ -37,13 +38,43 @@ async function nrAccountingRows(year:number){
 
 const parse=(row:any)=>{let detail:any={};try{detail=JSON.parse(row.detail||'{}');}catch{}return {...row,detail,rawDetail:detail,rawDetailText:row.detail};};
 const metadata=(row:any)=>({id:row.id,name:row.name,date:row.date,status:row.status,automaticallyValidated:!!row.automaticallyValidated,count:row.count,documentType:row.detail.documentType==='cr'?'cr':'rd',created:row.created,duplicates:row.detail.duplicates||0,reports:row.detail.reports||[],unreadPages:cspUnreadPages(row.detail.reports).length,perEventValidation:!!row.detail.perEventValidation,candidateVersion:row.detail.candidateVersion||0,salaryCellsVersion:row.detail.salaryCellsVersion||0,corrections:(row.detail.corrections||[]).map((c:any)=>({eventId:c.eventId,reason:c.reason,at:c.at})),...cspProgress(row.status,row.detail)});
-async function imports(){const rows=acknowledgeCspDecisions((await resources().db.prepare('SELECT * FROM agent_imports WHERE id LIKE ? ORDER BY date,created,id').bind('csp-%').all<any>()).results.map(parse).filter(r=>r.detail.kind==='csp'));return rows.map(row=>({...row,automaticallyValidated:cspAutomaticCompletion(row,rows)}));}
+const cspRowsQuery='SELECT * FROM agent_imports WHERE id LIKE ? ORDER BY date,created,id';
+const cancellationRowsQuery="SELECT id,agent,kind,note,created FROM agent_decisions WHERE kind='csp_cancellation' ORDER BY created,id";
+const cancellationManualQuery="SELECT id,agent,note,created FROM agent_decisions WHERE kind='manual_nr' ORDER BY created,id";
+type CancellationDb=Pick<ReturnType<typeof resources>['db'],'prepare'>;
+async function readCancellations(){return cancellationsFromRows((await resources().db.prepare(cancellationRowsQuery).all<any>()).results);}
+async function cancellationState(db:CancellationDb){
+ const rows=(await db.prepare(cspRowsQuery).bind('csp-%').all<any>()).results;
+ const manual=(await db.prepare(cancellationManualQuery).all<any>()).results;
+ const ledger=(await db.prepare(cancellationRowsQuery).all<any>()).results;
+ return {rows,manual,ledger,version:JSON.stringify([rows.map(r=>[r.id,r.status,r.detail]),manual.map(r=>[r.id,r.agent,r.note,r.created]),ledger.map(r=>[r.id,r.agent,r.note,r.created])])};
+}
+async function imports(cancellations?:CspCancellation[],rawRows?:any[]){
+ const ledger=cancellations??await readCancellations();
+ const raw=(rawRows??(await resources().db.prepare(cspRowsQuery).bind('csp-%').all<any>()).results).map(parse).filter(r=>r.detail.kind==='csp');
+ const recognized=acknowledgeCspDecisions(raw);
+ const rows=ledger.length?maskCspRows(acknowledgeCspDecisions(maskCspRows(recognized,ledger)),ledger):recognized;
+ return rows.map(row=>({...row,automaticallyValidated:cspAutomaticCompletion(row,rows)}));
+}
+const maskEvents=(events:CspEvent[],id:string,date:string,cancellations:CspCancellation[])=>applyCspCancellations({id,date,name:'',status:'review',events},cancellations).events;
+function manualDocument(row:any,cancellations:CspCancellation[]){
+ try{const entry=JSON.parse(row.note||'{}');if(!validateManualNR(entry)||entry.agentId!==row.agent)return null;
+  const record={...entry,id:row.id,created:row.created,actor:String(entry.actor||'administrateur')};
+  const doc=applyCspCancellations({...manualNRImport(record),manual:true},cancellations);
+  return {record,doc};
+ }catch{return null;}
+}
+async function cancellationHash(value:unknown){
+ const bytes=new TextEncoder().encode(JSON.stringify(value));
+ return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
+}
+
 const currentDocument=(row:any)=>({id:row.id,name:row.name,status:row.status,created:row.created,documentType:row.detail.documentType==='cr'?'cr' as const:'rd' as const});
 const documents=(rows:any[])=>rows.map(r=>({id:r.id,name:r.name,date:r.date,status:r.status,created:r.created,documentType:r.detail.documentType==='cr'?'cr' as const:'rd' as const,events:(r.detail.events||[]).map((e:CspEvent)=>r.status==='validated'&&!r.detail.perEventValidation&&e.selected?{...e,approved:true}:e)}));
 function input(body:any){
  if(!body||!validDate(body.date)||!Array.isArray(body.events)||!body.events.length||body.events.length>3000||!body.events.every(validateCspEvent)||new Set(body.events.map((e:any)=>e.id)).size!==body.events.length)fail('Date ou décisions invalides. Corriger les dates et les valeurs avant l’enregistrement.');
  if(body.events.filter((e:any)=>e.selected).length===0)fail('Sélectionner au moins une décision.');
- return deduplicateCsp(body.events as CspEvent[]);
+ return deduplicateCsp((body.events as CspEvent[]).map(({cancellation,...event})=>event));
 }
 
 function restrictMixedCsp(events:CspEvent[],data:Awaited<ReturnType<typeof cspIdentityData>>,reports:any[]){
@@ -133,7 +164,8 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
   if(!validNRYear(year))fail('Année de bilan NR invalide.');
   const distributionOnly=p.get('nrBudget')==='distributed';
   if(distributionOnly&&!usesAutomaticNRDistribution(year))fail('Le suivi des NR distribués est manuel avant 2026.');
-  const docs=(await imports()).filter(row=>row.status==='validated').map(row=>({
+  const cancellations=await readCancellations();
+  const docs=(await imports(cancellations)).filter(row=>row.status==='validated').map(row=>({
    id:row.id,name:row.name,date:row.date,status:row.status,
    documentType:row.detail.documentType==='cr'?'cr':'rd',
    events:row.detail.events||[]
@@ -145,8 +177,8 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
     const entry=JSON.parse(row.note||'{}');
     if(!validateManualNR(entry)||entry.agentId!==row.agent)continue;
     const record={...entry,id:row.id,created:row.created,actor:String(entry.actor||'administrateur')};
-    const manual=manualNRImport(record);
-    docs.push({...manual,manual:true} as any);
+    const manual=applyCspCancellations({...manualNRImport(record),manual:true},cancellations);
+    docs.push(manual as any);
     const initial=manualNRInitialAllocation(record);if(initial)manualInitialOverrides.push(initial);
    }catch{/* Une saisie historique illisible ne bloque pas le bilan. */}
   }
@@ -158,10 +190,12 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
  if(p.get('manual')==='1'){
   await agentAuth(request,true);
   const entries=(await resources().db.prepare("SELECT id,agent,created,note FROM agent_decisions WHERE kind='manual_nr' ORDER BY created DESC LIMIT 200").all<any>()).results;
-  return Response.json({reasons:manualNRReasons,entries:entries.flatMap(row=>{try{const entry=JSON.parse(row.note||'{}');return validateManualNR(entry)?[{...entry,id:row.id,created:row.created}]:[];}catch{return [];}})});
+  const cancellations=await readCancellations();
+  return Response.json({reasons:manualNRReasons,entries:entries.flatMap(row=>{const parsed=manualDocument(row,cancellations);return parsed?[{...parsed.record,cancellation:parsed.doc.events[0].cancellation}]:[];})});
  }
  if(id){await agentAuth(request,true);const rows=await imports();const row=rows.find(r=>r.id===id);if(!row)fail('Relevé introuvable.',404);return Response.json({meta:metadata(row),events:row.detail.events||[]});}
- const rows=await imports();
+ const cancellations=await readCancellations();
+ const rows=await imports(cancellations);
  const q=(p.get('q')||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase(),kind=p.get('kind')||'',meeting=p.get('meeting')||'',agent=p.get('agent')||'';
  const offset=Math.max(0,Math.floor(Number(p.get('offset'))||0)),pageSize=60;
  const pending=rows.filter(r=>r.status==='validated').flatMap(r=>activeCspEvents(r.detail).filter(isPendingAdmission));
@@ -170,8 +204,8 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
  const rawManual=!meeting?(await resources().db.prepare("SELECT id,agent,note,created FROM agent_decisions WHERE kind='manual_nr' ORDER BY created DESC LIMIT 500").all<any>()).results:[];
  const manual=rawManual.flatMap(row=>{try{
   const data=JSON.parse(row.note||'{}');if(!validateManualNR(data)||row.agent!==data.agentId)return [];
-  const imp=manualNRImport({...data,id:row.id,created:row.created,actor:String(data.actor||'administrateur')});
-  const event=imp.events[0];return [{...event,manual:true,importId:imp.id,meetingDate:imp.date,document:manualNRLabel(data)+' administratif manuel · '+manualNRReasons[data.reason]}];
+  const imp=applyCspCancellations(manualNRImport({...data,id:row.id,created:row.created,actor:String(data.actor||'administrateur')}),cancellations);
+  const event=imp.events[0];if(event.cancellation)return [];return [{...event,manual:true,importId:imp.id,meetingDate:imp.date,document:manualNRLabel(data)+' administratif manuel · '+manualNRReasons[data.reason]}];
  }catch{return [];}});
  const official=history.filter(r=>r.status==='validated'&&(!meeting||r.id===meeting)).flatMap(r=>activeCspEvents(r.detail).map(e=>({...e,importId:r.id,meetingDate:r.date,document:r.name})));
  const decisions=[...official,...manual].filter(e=>(!kind||e.kind===kind)&&(!agent||e.agentId===agent)&&(!q||(e.name+' '+e.agentId+' '+e.agency).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().includes(q))).sort((a,b)=>b.effective.localeCompare(a.effective)||a.name.localeCompare(b.name,'fr'));
@@ -180,14 +214,14 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
 }catch(e){return agentError(e);}}
 export async function POST(request:Request){if(new URL(request.url).searchParams.get('servicesActifs')==='1')return servicesActifsWrite(request);try{
  await agentAuth(request,true);const isForm=request.headers.get('content-type')?.startsWith('multipart/form-data');
- if(!isForm){const body=await request.json();const rows=await imports();const evidence=documents(rows);const saved=body.id?rows.find(r=>r.id===body.id):null;const events=preserveApproved(input(body),saved?.detail.events||[],saved?.status==='review'||saved?.status==='validated'&&saved.detail.perEventValidation===true,saved?.rawDetail?.events||[]);const {data:baseData,cspImports}=await agentData(true,undefined,parisToday(),false);const data=await cspIdentityData(baseData,[...events,...cspImports.flatMap(i=>i.events.filter(isPendingAdmission))]);const preview=prepareCspDocuments(data,events,cspImports.filter(i=>i.id!==body.id),body.date,evidence,saved?currentDocument(saved):{id:'csp-unsaved',name:'Document en cours',documentType:body.documentType==='cr'?'cr':'rd'});return Response.json({events:preview.map(e=>e.approved?{...e,state:e.acknowledgedByDocument?'duplicate':'validated',before:e.recordedBefore,after:e.recordedAfter,...(e.acknowledgedByDocument?{matchedDocument:e.acknowledgedByDocument}:{}),problem:e.acknowledgedByDocument?.cumulativeKind==='reclassement'?'Cumul reclassement et avancement confirmé : même résultat final, aucune nouvelle application.':e.acknowledgedByDocument?.cumulative?'Cumul nomination et avancement confirmé par le RD validé : même résultat final malgré un ordre différent, aucune nouvelle application.':e.acknowledgedByDocument?'Décision déjà validée dans le document '+cspDocumentLabel(e.acknowledgedByDocument.documentType)+' : reconnue automatiquement, sans nouvelle application.':'Décision déjà validée et intégrée.'}:e),base:latestAnnual(data),blocked:preview.filter(e=>e.selected&&!e.approved&&e.state==='blocked').length});}
+ if(!isForm){const body=await request.json();const cancellations=await readCancellations();const rows=await imports(cancellations);const evidence=documents(rows);const saved=body.id?rows.find(r=>r.id===body.id):null;const events=maskEvents(preserveApproved(input(body),saved?.detail.events||[],saved?.status==='review'||saved?.status==='validated'&&saved.detail.perEventValidation===true,saved?.rawDetail?.events||[]),body.id||'csp-unsaved',body.date,cancellations);const {data:baseData,cspImports}=await agentData(true,undefined,parisToday(),false);const data=await cspIdentityData(baseData,[...events,...cspImports.flatMap(i=>i.events.filter(isPendingAdmission))]);const preview=maskEvents(prepareCspDocuments(data,events,cspImports.filter(i=>i.id!==body.id),body.date,evidence,saved?currentDocument(saved):{id:'csp-unsaved',name:'Document en cours',documentType:body.documentType==='cr'?'cr':'rd'}),body.id||'csp-unsaved',body.date,cancellations) as import('../../../lib/csp').CspPreview[];return Response.json({events:preview.map(e=>e.approved?{...e,state:e.acknowledgedByDocument?'duplicate':'validated',before:e.recordedBefore,after:e.recordedAfter,...(e.acknowledgedByDocument?{matchedDocument:e.acknowledgedByDocument}:{}),problem:e.acknowledgedByDocument?.cumulativeKind==='reclassement'?'Cumul reclassement et avancement confirmé : même résultat final, aucune nouvelle application.':e.acknowledgedByDocument?.cumulative?'Cumul nomination et avancement confirmé par le RD validé : même résultat final malgré un ordre différent, aucune nouvelle application.':e.acknowledgedByDocument?'Décision déjà validée dans le document '+cspDocumentLabel(e.acknowledgedByDocument.documentType)+' : reconnue automatiquement, sans nouvelle application.':'Décision déjà validée et intégrée.'}:e),base:latestAnnual(data),blocked:preview.filter(e=>e.selected&&!e.approved&&e.state==='blocked').length});}
  const f=await request.formData(),file=f.get('file'),raw=f.get('extraction');
  if(!(file instanceof File)||!file.size||file.size>20*1024*1024||!/\.pdf$/i.test(file.name)||typeof raw!=='string'||raw.length>1500000)fail('Choisir un PDF de moins de 20 Mo.');
- const body=JSON.parse(raw),events=preserveApproved(input(body),[],false);const bytes=await file.arrayBuffer();if(new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-')fail('Le fichier n’est pas un PDF.');
+ const body=JSON.parse(raw),cancellations=await readCancellations(),events=maskEvents(preserveApproved(input(body),[],false),'csp-unsaved',body.date,cancellations);const bytes=await file.arrayBuffer();if(new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-')fail('Le fichier n’est pas un PDF.');
  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');const {db,bucket}=resources();
  const existing=await db.prepare('SELECT id FROM agent_imports WHERE hash=?').bind(hash).first<any>();if(existing)return Response.json({id:existing.id,existing:true});
  const {data:baseData,cspImports}=await agentData(true,undefined,parisToday(),false);const data=await cspIdentityData(baseData,[...events,...cspImports.flatMap(i=>i.events.filter(isPendingAdmission))]);const id='csp-'+crypto.randomUUID();const preview=prepareCspDocuments(data,events,cspImports,body.date,documents(await imports()),{id,name:file.name,documentType:body.documentType==='cr'?'cr':'rd'});
- const resolved=events.map(e=>cspResolvedEvent(e,preview.find(p=>p.id===e.id)!));
+ const resolved=maskEvents(events.map(e=>cspResolvedEvent(e,preview.find(p=>p.id===e.id)!)),id,body.date,cancellations);
  const rawReports=Array.isArray(body.reports)?body.reports.slice(0,250).map((r:any)=>({page:Number(r.page),section:String(r.section||'').slice(0,80),count:Number(r.count)||0,status:['read','empty','unsupported'].includes(r.status)?r.status:'unsupported',note:String(r.note||'').slice(0,200)})):[];
  const {events:stored,reports}=restrictMixedCsp(resolved,data,rawReports);
  if(!stored.length)fail('Aucune situation ULM confirmée. Vérifier les bordereaux et le RUP.');
@@ -242,9 +276,10 @@ export async function PATCH(request:Request){try{
   if(typeof b.rowId!=='string'||b.rowId.length>250||typeof b.agentId!=='string'||b.agentId.length>100||!['ulm','outside_ulm','to_clarify'].includes(b.scope)||typeof b.reason!=='string'||b.reason.trim().length<12||b.reason.length>500||typeof b.agency!=='string'||b.agency.length>180||typeof b.relatedAgency!=='string'||b.relatedAgency.length>180)fail('Classement NR invalide. Indiquer une origine, une agence et un motif explicite.');
   const year=Number(b.year);
   if(!Number.isInteger(year)||year<2020||year>2100)fail('Année invalide.');
-  const docs=(await imports()).filter(row=>row.status==='validated').map(row=>({id:row.id,name:row.name,date:row.date,status:row.status,documentType:row.detail.documentType==='cr'?'cr':'rd',events:row.detail.events||[]}));
+  const cancellations=await readCancellations();
+  const docs=(await imports(cancellations)).filter(row=>row.status==='validated').map(row=>({id:row.id,name:row.name,date:row.date,status:row.status,documentType:row.detail.documentType==='cr'?'cr':'rd',events:row.detail.events||[]}));
   const manualRows=(await resources().db.prepare("SELECT id,agent,note,created FROM agent_decisions WHERE kind='manual_nr'").all<any>()).results;
-  for(const row of manualRows){try{const entry=JSON.parse(row.note||'{}');if(!validateManualNR(entry)||entry.agentId!==row.agent)continue;docs.push({...manualNRImport({...entry,id:row.id,created:row.created,actor:String(entry.actor||'administrateur')}),manual:true} as any);}catch{}}
+  for(const row of manualRows){try{const entry=JSON.parse(row.note||'{}');if(!validateManualNR(entry)||entry.agentId!==row.agent)continue;docs.push(applyCspCancellations({...manualNRImport({...entry,id:row.id,created:row.created,actor:String(entry.actor||'administrateur')}),manual:true},cancellations) as any);}catch{}}
   const source=calculateNRReport(docs,year).rows.find(r=>r.id===b.rowId&&r.agentId===b.agentId&&r.nr!==null&&r.nr>0);
   if(!source)fail('Mouvement introuvable dans le bilan validé. Actualiser.',409);
   const hasPots=b.potCounts!==undefined;
@@ -255,6 +290,36 @@ export async function PATCH(request:Request){try{
   const note=JSON.stringify({rowId:source.id,agentId:source.agentId,scope,...(hasPots?{potCounts:b.potCounts}:{}),agency:scope==='ulm'?b.agency.trim():'',relatedAgency:b.relatedAgency.trim(),reason:b.reason.trim(),updatedAt:new Date().toISOString(),updatedBy:String(request.headers.get('oai-authenticated-user-email')||'administrateur').slice(0,200)});
   await db.prepare("INSERT INTO agent_decisions (id,agent,kind,target,source,note,created) VALUES (?,?,'nr_allocation',NULL,'bilan-nr',?,?) ON CONFLICT(id) DO UPDATE SET note=excluded.note,created=excluded.created WHERE agent_decisions.kind='nr_allocation' AND agent_decisions.agent=excluded.agent").bind(id,source.agentId,note,new Date().toISOString()).run();
   return Response.json({ok:true,scope});
+ }
+ if(['preview-cancellation','cancel-decision'].includes(b.action)){
+  if(!['manual','csp'].includes(b.mode)||typeof b.id!=='string'||b.id.length>250||
+   typeof b.eventId!=='string'||b.eventId.length>250||typeof b.reason!=='string'||b.reason.trim().length<12||b.reason.length>500)
+   fail('Choisir la décision validée à annuler et justifier l’annulation (12 à 500 caractères).');
+  const {db}=resources(),state=await cancellationState(db),cancellations=cancellationsFromRows(state.ledger);
+  const rows=await imports(cancellations,state.rows);
+  const manualDocs=state.manual.flatMap(row=>{const parsed=manualDocument(row,cancellations);return parsed?[parsed.doc]:[];});
+  const reportDocs=[...documents(rows),...manualDocs];
+  const today=parisToday(),{data:baseData,cspImports}=await agentData(true,undefined,today,false);
+  const data=await cspIdentityData(baseData,reportDocs.flatMap(d=>d.events.filter(isPendingAdmission)));
+  const projectionDocs=[...cspImports.filter(d=>!d.id.startsWith('manual-nr-')),...manualDocs].map(d=>applyCspCancellations(d,cancellations));
+  const target={mode:b.mode as 'manual'|'csp',documentId:b.mode==='manual'?'manual-nr-'+b.id:b.id,eventId:b.eventId};
+  if(b.mode==='manual'&&b.eventId!==b.id)fail('Choisir uniquement le mouvement manuel enregistré.');
+  const id='csp-cancellation:'+await cancellationHash([target.mode,target.documentId,target.eventId]);
+  const actor=String(request.headers.get('oai-authenticated-user-email')||'administrateur').slice(0,200);
+  const plan=planCspCancellation(data,projectionDocs,reportDocs,target,b.reason.trim(),actor,new Date().toISOString(),id,today);
+  const token=await cancellationHash([state.version,target,b.reason.trim(),plan.impact,plan.entry.refs]);
+  if(b.action==='preview-cancellation')return Response.json({impact:plan.impact,token},{headers:{'Cache-Control':'no-store'}});
+  if(b.confirmed!==true||b.token!==token)fail('La situation a changé ou l’annulation n’a pas été vérifiée. Vérifier de nouveau avant de confirmer.',409);
+  await db.transaction(async tx=>{
+   // Recheck the exact sources under a short write lock: a concurrent
+   // validation or cancellation cannot invalidate the checked chronology.
+   await tx.prepare('LOCK TABLE agent_imports, agent_decisions IN SHARE ROW EXCLUSIVE MODE').run();
+   if((await cancellationState(tx)).version!==state.version)fail('Une décision a changé. Vérifier de nouveau avant d’annuler.',409);
+   const written=await tx.prepare("INSERT INTO agent_decisions (id,agent,kind,target,source,note,created) VALUES (?,?,'csp_cancellation',NULL,'admin-csp-cancellation',?,?) ON CONFLICT(id) DO NOTHING")
+    .bind(plan.entry.id,plan.entry.agentId,JSON.stringify(plan.entry),plan.entry.created).run();
+   if(written.meta.changes!==1)fail('La décision est déjà annulée.',409);
+  });
+  return Response.json({ok:true,impact:plan.impact},{headers:{'Cache-Control':'no-store'}});
  }
  if(b.action==='manual-nr'){
   if(!validateManualNR(b.entry))fail('Renseigner un NNI, un GF, le NR avant, la date d’effet, un motif et une observation de 20 caractères minimum.');
@@ -292,7 +357,7 @@ export async function PATCH(request:Request){try{
   if(transition.kind==='reclassement'&&write.meta.changes!==1)fail('Ce reclassement manuel est déjà enregistré. Actualiser le bilan.',409);
   return Response.json({ok:true,id:manual.events[0].id,from:transition.nrBefore,to:transition.nrAfter,gfFrom:transition.gfBefore,gfTo:transition.gfAfter,nrSteps:transition.nrSteps,movement:transition.kind,pot:entry.pot,reason:manualNRReasons[entry.reason]});
  }
- if(typeof b.id!=='string'||!b.id.startsWith('csp-'))fail('Relevé invalide.');const {db}=resources();const row=(await imports()).find(r=>r.id===b.id);if(!row||row.detail.kind!=='csp')fail('Relevé introuvable.',404);
+ if(typeof b.id!=='string'||!b.id.startsWith('csp-'))fail('Relevé invalide.');const {db}=resources();const cancellations=await readCancellations();const row=(await imports(cancellations)).find(r=>r.id===b.id);if(!row||row.detail.kind!=='csp')fail('Relevé introuvable.',404);
  if(b.action==='purge')return Response.json(await purgeDisabledImport('csp',b.id));
  if(b.action==='set-candidacy-outcome'){
   if(!['review','validated'].includes(row.status)||row.detail.documentType!=='cr'||row.status==='validated'&&!row.detail.perEventValidation||typeof b.eventId!=='string'||typeof b.nonRetained!=='boolean')fail('Choisir une candidature de l’ODJ actif et son classement.');
@@ -385,9 +450,9 @@ export async function PATCH(request:Request){try{
  }
  if(!['save','validate','validate-state','validate-event','enable'].includes(b.action))fail('Action inconnue.');
  if(b.action==='save'&&row.status!=='review'&&!partial)fail('Utiliser « Corriger » pour modifier des décisions déjà validées.',409);
- const events=b.action==='enable'?row.detail.events:preserveApproved(input({date:row.date,events:b.events}),row.detail.events||[],partial||row.status==='review',row.rawDetail?.events||[]);
+ const events=maskEvents(b.action==='enable'?row.detail.events:preserveApproved(input({date:row.date,events:b.events}),row.detail.events||[],partial||row.status==='review',row.rawDetail?.events||[]),row.id,row.date,cancellations);
  const {data:baseData,cspImports}=await agentData(true,undefined,parisToday(),false);const data=await cspIdentityData(baseData,[...events,...cspImports.flatMap(i=>i.events.filter(isPendingAdmission))]);const others=cspImports.filter(i=>i.id!==b.id);const evidence=documents(await imports());
- const preview=prepareCspDocuments(data,b.action==='enable'&&row.detail.perEventValidation?events.map((e:CspEvent)=>({...e,selected:e.selected&&e.approved===true})):events,others,row.date,evidence,currentDocument(row));
+ const preview=maskEvents(prepareCspDocuments(data,b.action==='enable'&&row.detail.perEventValidation?events.map((e:CspEvent)=>({...e,selected:e.selected&&e.approved===true})):events,others,row.date,evidence,currentDocument(row)),row.id,row.date,cancellations) as import('../../../lib/csp').CspPreview[];
  // Identity resolution in the browser preview can make a recovered row
  // recognizable by its already approved counterpart on this request.
  // That is a successful documentary acknowledgement, not a second approval.
@@ -418,7 +483,7 @@ export async function PATCH(request:Request){try{
   }
  }
  const now=new Date().toISOString();
- const stored=events.map((e:CspEvent)=>{if(e.approved)return e;const p=preview.find(p=>p.id===e.id)!;return {...cspResolvedEvent(e,p),...(chosen.has(e.id)?{approved:true,approvedAt:now,recordedBefore:p.before,recordedAfter:p.after}:{})};});
+ const stored=events.map((e:CspEvent)=>{const p=preview.find(p=>p.id===e.id)!;if(p.cancellation)return {...e,selected:false,approved:false,cancellation:p.cancellation};if(e.approved)return e;return {...cspResolvedEvent(e,p),...(chosen.has(e.id)?{approved:true,approvedAt:now,recordedBefore:p.before,recordedAfter:p.after}:{})};});
  const publishing=b.action!=='save';const detail={...row.detail,events:stored,perEventValidation:publishing||row.detail.perEventValidation===true,checked:b.checked===true,validatedAt:publishing?now:row.detail.validatedAt,actor:request.headers.get('oai-authenticated-user-email')};
  const status=publishing?'validated':row.status;const changed=await db.prepare('UPDATE agent_imports SET detail=?,status=?,count=? WHERE id=? AND status=? AND detail=?').bind(JSON.stringify(detail),status,stored.filter((e:CspEvent)=>e.selected).length,b.id,row.status,row.rawDetailText??JSON.stringify(row.rawDetail||row.detail)).run();
  if(changed.meta.changes!==1)fail('Le relevé a changé dans une autre fenêtre. Recharger avant de réessayer.',409);

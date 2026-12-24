@@ -1,5 +1,7 @@
 'use client';
 import {useEffect,useState} from 'react';
+import CspCancellationForm from './csp-cancellation';
+import type {CancellationStamp} from '../lib/csp-cancellation';
 import {ChevronRight,PenLine} from 'lucide-react';
 import {loadAgentCatalog} from '../lib/agent-catalog';
 import {NR_POT_LABELS,isNRWithoutAgency,type NRPot} from '../lib/csp-nr-report';
@@ -8,7 +10,7 @@ import {manualNRReasons,manualNRReasonsForKind,manualNRKind,manualNRTransition,m
 import type {ManualNRPayload,ManualNRReason,ManualNRKind} from '../lib/csp-manual-nr';
 const day=(v:string)=>v?new Intl.DateTimeFormat('fr-FR',{dateStyle:'medium',timeZone:'UTC'}).format(new Date(v+'T12:00:00Z')):'—';
 const initial:ManualNRPayload={movement:'avancement',pot:'ordinary',agentId:'',name:'',effective:'',gf:0,nrBefore:0,reason:'document_indisponible',comment:''};
-type Stored=ManualNRPayload&{id:string;created:string;actor:string};
+type Stored=ManualNRPayload&{id:string;created:string;actor:string;cancellation?:CancellationStamp};
 type IdentityField='agentId'|'name';
 type IdentityCandidate={nni:string;name:string;agency:string};
 type IdentityQuery={field:IdentityField;value:string};
@@ -21,6 +23,7 @@ export default function CspManualNR({onSaved}:{onSaved:()=>void}){
  const [loading,setLoading]=useState(false);
  const [error,setError]=useState(''),[notice,setNotice]=useState('');
  const [refresh,setRefresh]=useState(0);
+ const [cancelTarget,setCancelTarget]=useState<Stored|null>(null);
  const [opened,setOpened]=useState(false);
  const [catalogAgencies,setCatalogAgencies]=useState<string[]|null>(null);
  const [catalogError,setCatalogError]=useState(false);
@@ -142,8 +145,9 @@ export default function CspManualNR({onSaved}:{onSaved:()=>void}){
   {error&&<p role="alert" className="notice">{error}</p>}
   {notice&&<p role="status" className="notice">{notice}</p>}
   <details><summary>Historique des mouvements manuels ({rows.length})</summary>
-   {rows.length?<div className="table-scroll"><table><thead><tr><th>Agent</th><th>Effet</th><th>Type</th><th>GF / NR</th><th>Motif</th><th>Pot choisi à la saisie</th><th>Enregistrement</th></tr></thead><tbody>
-    {rows.map(row=><tr key={row.id}><td>{row.name}</td><td>{day(row.effective)}{row.arrivalConfirmed&&<small>Arrivée provisoire ULM : {day(row.arrivalEffective||'')}</small>}</td><td>{manualNRLabel(row)}</td><td>GF {row.gf} → {manualNRTransition(row).gfAfter}<br/>NR {row.nrBefore} → {manualNRTransition(row).nrAfter}</td><td>{manualNRReasons[row.reason]}<small>{row.comment}</small></td><td>{row.pot?NR_POT_LABELS[row.pot]:'Automatique (voir bilan)'}</td><td>{day(row.created.slice(0,10))}<small>{row.actor}</small></td></tr>)}
+   {cancelTarget&&<CspCancellationForm key={cancelTarget.id} target={{mode:'manual',id:cancelTarget.id,eventId:cancelTarget.id,name:cancelTarget.name}} onClose={()=>setCancelTarget(null)} onSaved={()=>{setCancelTarget(null);setNotice('Mouvement annulé. La situation individuelle et le bilan de NR sont actualisés.');setRefresh(x=>x+1);onSaved();}}/>}
+   {rows.length?<div className="table-scroll"><table><thead><tr><th>Agent</th><th>Effet</th><th>Type</th><th>GF / NR</th><th>Motif</th><th>Pot choisi à la saisie</th><th>Enregistrement</th><th>État / action</th></tr></thead><tbody>
+    {rows.map(row=><tr key={row.id}><td>{row.name}</td><td>{day(row.effective)}{row.arrivalConfirmed&&<small>Arrivée provisoire ULM : {day(row.arrivalEffective||'')}</small>}</td><td>{manualNRLabel(row)}</td><td>GF {row.gf} → {manualNRTransition(row).gfAfter}<br/>NR {row.nrBefore} → {manualNRTransition(row).nrAfter}</td><td>{manualNRReasons[row.reason]}<small>{row.comment}</small></td><td>{row.pot?NR_POT_LABELS[row.pot]:'Automatique (voir bilan)'}</td><td>{day(row.created.slice(0,10))}<small>{row.actor}</small></td><td>{row.cancellation?<><span className="badge amber">Annulé</span><small>{day(row.cancellation.created.slice(0,10))} · {row.cancellation.reason}</small><small>{row.cancellation.actor}</small></>:<button type="button" className="btn" disabled={!!cancelTarget||loading} onClick={()=>setCancelTarget(row)}>Annuler le mouvement</button>}</td></tr>)}
    </tbody></table></div>:<p>Aucun mouvement manuel enregistré.</p>}
   </details>
  </section></div>
