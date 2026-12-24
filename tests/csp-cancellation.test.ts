@@ -83,3 +83,58 @@ test('cancelling an earlier manually granted NR preserves the separately documen
  const masked=applyCspCancellations(m,[p.entry]);
  assert.equal(masked.events[0].selected,false);assert.equal(masked.events[1].selected,true);assert.equal(masked.events[1].kind,'mutation');
 });
+
+test('annule et remplace: same-effect later reclassement keeps its two-NR gain after the previous award is cancelled',()=>{
+ const first=doc('csp-fake-first',[award]);
+ const firstCopy=doc('csp-fake-first-rd',[{...award,id:'first-copy',acknowledgedByDocument:{id:first.id,eventId:award.id,name:first.name,page:1,documentType:'cr'}}],first.date,'validated','rd');
+ const reclass:CspEvent={...award,id:'reclass-fictif',kind:'reclassement',gfDelta:1,gfBefore:8,gfAfter:9,nrBefore:125,nrAfter:135,nrSteps:undefined,recordedBefore:{gf:8,nr:125},recordedAfter:{gf:9,nr:135}};
+ const later=doc('csp-fake-later',[reclass],'2026-06-10','validated','cr');
+ const laterCopy=doc('csp-fake-later-rd',[{...reclass,id:'later-copy',acknowledgedByDocument:{id:later.id,eventId:reclass.id,name:later.name,page:1,documentType:'cr'}}],later.date,'validated','rd');
+ const proj=[first,later],report=[first,firstCopy,later,laterCopy];
+ const target={mode:'csp' as const,documentId:first.id,eventId:award.id};
+ assert.throws(()=>plan(proj,target,base,report),/incohérent/);
+ const p=planCspCancellation(base,proj,report,target,reason,'Admin fictif','2026-10-10T12:00:00Z','annulation-fictive-rebase','2026-10-10',true);
+ assert.equal(p.impact.removedNR,1);assert.equal(p.impact.before?.nr,135);assert.equal(p.impact.after?.nr,130);
+ assert.equal(p.impact.before?.gf,9);assert.equal(p.impact.after?.gf,9);
+ assert.equal(p.entry.rebases?.length,1);assert.equal(p.entry.rebases?.[0].refs.length,2);
+ assert.equal(p.impact.rebases[0].nrBefore,125);assert.equal(p.impact.rebases[0].adjustedBefore,120);
+ const masked=report.map(d=>applyCspCancellations(d,[p.entry]));
+ assert.equal(calculateNRReport(masked,2026).total,2);
+ assert.equal(masked[2].events[0].nrBefore,120);assert.equal(masked[2].events[0].nrAfter,130);
+ assert.equal(masked[2].events[0].gfAfter,9);
+ assert.equal(later.events[0].nrBefore,125);assert.equal(later.events[0].nrAfter,135);
+ assert.equal(applyCspCancellations(masked[2],[p.entry]).events[0].nrAfter,130,'no second shift on reload');
+ const reimport=doc('csp-fake-future',[{...reclass,id:'reimport-copy'}],'2026-07-10');
+ assert.equal(applyCspCancellations(reimport,[p.entry]).events[0].nrAfter,130);
+});
+
+test('recalculation is refused when the later gain is not a standard relative reclassement',()=>{
+ const first=doc('csp-fake-first',[award]);
+ const reclass:CspEvent={...award,id:'unexpected-gain',kind:'reclassement',gfDelta:1,gfBefore:8,gfAfter:9,nrBefore:125,nrAfter:140,nrSteps:3,reclassementNRConfirmed:true,recordedBefore:{gf:8,nr:125},recordedAfter:{gf:9,nr:140}};
+ const later=doc('csp-fake-later',[reclass],'2026-06-10');
+ const target={mode:'csp' as const,documentId:first.id,eventId:award.id};
+ assert.throws(()=>planCspCancellation(base,[first,later],[first,later],target,reason,'Admin fictif','2026-10-10T12:00:00Z','annulation-fictive-rebase','2026-10-10',true),/incohérent|cohérente/);
+});
+
+test('recalculation carries several later relative awards, without changing their individual declared gains',()=>{
+ const first=doc('csp-chain-first',[award]);
+ const second=doc('csp-chain-second',[{...award,id:'second',kind:'reclassement',gfDelta:1,gfBefore:8,gfAfter:9,nrSteps:undefined,
+  nrBefore:125,nrAfter:135,recordedBefore:{gf:8,nr:125},recordedAfter:{gf:9,nr:135}}],'2026-06-10');
+ const third=doc('csp-chain-third',[{...award,id:'third',effective:'2026-07-01',gfBefore:9,gfAfter:9,nrBefore:135,nrAfter:140,recordedBefore:{gf:9,nr:135},recordedAfter:{gf:9,nr:140}}],'2026-07-10');
+ const docs=[first,second,third];
+ const p=planCspCancellation(base,docs,docs,{mode:'csp',documentId:first.id,eventId:award.id},reason,'Admin fictif','2026-10-10T12:00:00Z','annulation-fictive-chain','2026-10-10',true);
+ assert.equal(p.impact.rebases.length,2);assert.equal(p.impact.before?.nr,140);assert.equal(p.impact.after?.nr,135);assert.equal(p.impact.removedNR,1);
+ const corrected=docs.map(d=>applyCspCancellations(d,[p.entry]));
+ assert.equal(calculateNRReport(corrected,2026).total,3);
+ assert.deepEqual(corrected.slice(1).map(d=>[d.events[0].nrBefore,d.events[0].nrAfter]),[[120,130],[130,135]]);
+});
+
+test('a later explicit manual award can also be recalculated without changing the saved gain or pot',()=>{
+ const first=doc('csp-chain-first',[award]);
+ const laterRecord={...record,id:'fict-later-manual',effective:'2026-06-01',nrBefore:125,pot:'ega_pro' as const};
+ const later={...manualNRImport(laterRecord),manual:true};
+ const p=planCspCancellation(base,[first,later],[first,later],{mode:'csp',documentId:first.id,eventId:award.id},reason,'Admin fictif','2026-10-10T12:00:00Z','annulation-fictive-manual-chain','2026-10-10',true);
+ assert.equal(p.impact.rebases.length,1);assert.equal(p.impact.before?.nr,130);assert.equal(p.impact.after?.nr,125);
+ const masked=[first,later].map(d=>applyCspCancellations(d,[p.entry]));
+ assert.equal(applyNRScopes(calculateNRReport(masked,2026),[],[manualNRInitialAllocation(laterRecord)!]).potTotals.ega_pro,1);
+});
