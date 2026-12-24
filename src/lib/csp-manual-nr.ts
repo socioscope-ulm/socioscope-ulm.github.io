@@ -1,5 +1,7 @@
 import type {CspImport,CspEvent} from './csp.ts';
 import {validDate} from './csp.ts';
+import {NR_POT_LABELS,type NRPot} from './csp-nr-report.ts';
+import {emptyNRPots,scopeForPots,type NRScopeOverride} from './nr-allocation.ts';
 
 export const manualNRReasons={
  'avancement_choix':'Avancement au choix',
@@ -14,7 +16,7 @@ export const manualNRReasons={
 export type ManualNRReason=keyof typeof manualNRReasons;
 export type ManualNRKind='avancement'|'reclassement';
 // Older records have no movement field and remain +1 NR at constant GF.
-export type ManualNRPayload={name:string;agentId:string;effective:string;gf:number;nrBefore:number;reason:ManualNRReason;comment:string;movement?:ManualNRKind;arrivalConfirmed?:boolean;arrivalAgency?:string;arrivalEffective?:string;accountingAgency?:string};
+export type ManualNRPayload={name:string;agentId:string;effective:string;gf:number;nrBefore:number;reason:ManualNRReason;comment:string;movement?:ManualNRKind;arrivalConfirmed?:boolean;arrivalAgency?:string;arrivalEffective?:string;accountingAgency?:string;pot?:NRPot;attributingAgency?:string};
 export type ManualNRRecord=ManualNRPayload&{id:string;created:string;actor:string};
 export const manualNRKind=(entry:Pick<ManualNRPayload,'movement'>):ManualNRKind=>entry.movement==='reclassement'?'reclassement':'avancement';
 export const manualNRLabel=(entry:Pick<ManualNRPayload,'movement'>)=>manualNRKind(entry)==='reclassement'?'Reclassement':'Avancement';
@@ -32,6 +34,8 @@ export function validateManualNR(value:any):value is ManualNRPayload{
  value.nrBefore>=5&&value.nrBefore<=990&&value.nrBefore%5===0&&transition.nrAfter<1000&&
  manualNRReasonsForKind(kind).includes(value.reason)&&typeof value.comment==='string'&&
  value.comment.trim().length>=20&&value.comment.length<=500&&
+ (value.pot===undefined||typeof value.pot==='string'&&Object.hasOwn(NR_POT_LABELS,value.pot))&&
+ (value.attributingAgency===undefined||typeof value.attributingAgency==='string'&&value.attributingAgency.length<=180)&&
  (value.accountingAgency===undefined||typeof value.accountingAgency==='string'&&value.accountingAgency.length<=180)&&
  (value.arrivalConfirmed===undefined||typeof value.arrivalConfirmed==='boolean')&&
  (value.arrivalAgency===undefined||typeof value.arrivalAgency==='string'&&value.arrivalAgency.length<=180)&&
@@ -39,6 +43,18 @@ export function validateManualNR(value:any):value is ManualNRPayload{
  // The pre-arrival award bridge was designed for a constant-GF advancement.
  // A reclassement instead requires a confirmed presence at its effective date.
  (!value.arrivalConfirmed||kind==='avancement'&&!!value.arrivalAgency?.trim()&&validDate(value.arrivalEffective)&&(value.arrivalEffective>=value.effective));
+}
+/** An explicit choice at entry is only the initial allocation: accounting
+ * edits made in the report always take precedence, including reconciled IDs.
+ * Historical records without a choice retain their original inference. */
+export function manualNRInitialAllocation(row:ManualNRRecord):NRScopeOverride|null{
+ if(row.pot===undefined||!Object.hasOwn(NR_POT_LABELS,row.pot))return null;
+ const potCounts={...emptyNRPots(),[row.pot]:manualNRTransition(row).nrSteps};
+ const scope=scopeForPots(potCounts),relatedAgency=row.accountingAgency?.trim()||'';
+ return {rowId:'manual-nr-'+row.id+':'+row.id,agentId:row.agentId,scope,potCounts,
+  agency:scope==='ulm'?(row.pot==='ordinary'?row.attributingAgency?.trim()||relatedAgency:relatedAgency):'',
+  relatedAgency,reason:'Pot choisi lors de la saisie manuelle : '+NR_POT_LABELS[row.pot],
+  updatedAt:row.created,updatedBy:row.actor};
 }
 export function manualNRImport(row:ManualNRRecord):CspImport{
  const movement=manualNRTransition(row),label=manualNRLabel(row);
@@ -67,3 +83,4 @@ export function manualNRAlreadyRegistered(entry:ManualNRPayload,imports:CspImpor
  return imports.some(i=>i.status==='validated'&&i.events.some(e=>e.selected&&e.agentId===entry.agentId&&e.effective===entry.effective&&e.kind===change.kind&&
   (change.kind==='reclassement'||(e.nrBefore??e.recordedBefore?.nr)===change.nrBefore&&(e.nrAfter??e.recordedAfter?.nr)===change.nrAfter)));
 }
+

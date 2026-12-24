@@ -15,7 +15,7 @@ import {activeCspEvents,cspProgress,preserveApproved,restoreExcludedCsp,setCspCa
 import {agentAuth,agentData,cspIdentityData,agentError} from '../../../lib/agents-store';
 import {resources} from '../../../lib/store';
 import {cspKinds,cspKey,cspNonRetained,cspResolvedEvent,validateCspEvent,deduplicateCsp,validDate,latestAnnual,parisToday,projectCsp,CSP_SOURCE} from '../../../lib/csp';
-import {manualNRImport,validateManualNR,manualNRReasons,manualNRTransition,manualNRLabel,manualNRAlreadyRegistered,manualNRKind} from '../../../lib/csp-manual-nr';
+import {manualNRImport,validateManualNR,manualNRReasons,manualNRTransition,manualNRLabel,manualNRAlreadyRegistered,manualNRKind,manualNRInitialAllocation} from '../../../lib/csp-manual-nr';
 import {calculateNRReport,isNRWithoutAgency} from '../../../lib/csp-nr-report';
 import {appendNRAccounting,cleanNRAccountingInput,decodeNRAccountingEntry,nrAccountingId,validateNRAccountingInput} from '../../../lib/nr-accounting';
 import {applyNRScopes,validNRPotCounts,scopeForPots,type NRScopeOverride} from '../../../lib/nr-allocation';
@@ -139,16 +139,19 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
    events:row.detail.events||[]
   }));
   const manualRows=(await resources().db.prepare("SELECT id,agent,note,created FROM agent_decisions WHERE kind='manual_nr' ORDER BY created DESC").all<any>()).results;
+  const manualInitialOverrides:NRScopeOverride[]=[];
   for(const row of manualRows){
    try{
     const entry=JSON.parse(row.note||'{}');
     if(!validateManualNR(entry)||entry.agentId!==row.agent)continue;
-    const manual=manualNRImport({...entry,id:row.id,created:row.created,actor:String(entry.actor||'administrateur')});
+    const record={...entry,id:row.id,created:row.created,actor:String(entry.actor||'administrateur')};
+    const manual=manualNRImport(record);
     docs.push({...manual,manual:true} as any);
+    const initial=manualNRInitialAllocation(record);if(initial)manualInitialOverrides.push(initial);
    }catch{/* Une saisie historique illisible ne bloque pas le bilan. */}
   }
   const overrides=(await resources().db.prepare("SELECT id,agent,note,created FROM agent_decisions WHERE kind='nr_allocation' ORDER BY created,id").all<any>()).results.flatMap(row=>{try{const entry=JSON.parse(row.note||'{}');return typeof entry.rowId==='string'&&entry.agentId===row.agent&&['ulm','outside_ulm','to_clarify'].includes(entry.scope)?[entry as NRScopeOverride]:[];}catch{return [];}});
-  const report=appendNRAccounting(applyNRScopes(calculateNRReport(docs,year),overrides),(await nrAccountingRows(year)).map(r=>r.entry));
+  const report=appendNRAccounting(applyNRScopes(calculateNRReport(docs,year),overrides,manualInitialOverrides),(await nrAccountingRows(year)).map(r=>r.entry));
   return Response.json(distributionOnly?{distribution:summarizeNRDistribution(report)}:report,{headers:{'Cache-Control':'no-store'}});
  }
 
@@ -275,8 +278,11 @@ export async function PATCH(request:Request){try{
   if(transition.kind==='reclassement'&&(!trial.base||trial.base.date>=entry.effective))fail('Le reclassement est antérieur ou égal à la photographie de référence : vérifier la situation avant/après avant de l’enregistrer.',409);
   if(!projected||projected.gf!==transition.gfAfter||projected.nr===undefined||projected.nr<transition.nrAfter)
    fail('Impossible de confirmer la chaîne GF/NR. Vérifier les mouvements précédents, notamment une arrivée dans l’unité.',409);
-  const accountingAgency=transition.kind==='reclassement'&&!isNRWithoutAgency({agency:projected.agency||'',nr:2})?projected.agency:undefined;
-  const note=JSON.stringify({...entry,accountingAgency,actor,manual:true});
+  const accountingAgency=(transition.kind==='reclassement'||entry.pot!==undefined)&&!isNRWithoutAgency({agency:projected.agency||'',nr:transition.nrSteps})?projected.agency:undefined;
+  const attributingAgency=entry.pot==='ordinary'?entry.attributingAgency?.trim()||accountingAgency:undefined;
+  if(entry.pot==='ordinary'&&isNRWithoutAgency({agency:attributingAgency||'',nr:transition.nrSteps}))
+   fail('Indiquer une agence attributaire fiable pour le pot AI ou choisir À clarifier.');
+  const note=JSON.stringify({...entry,accountingAgency,attributingAgency,actor,manual:true});
   const {db}=resources();
   const previous=await db.prepare("SELECT id,note FROM agent_decisions WHERE kind='manual_nr' AND agent=?").bind(entry.agentId).all<any>();
   if(previous.results.some(v=>{try{const old=JSON.parse(v.note||'{}');return old.effective===entry.effective&&(old.nrBefore===entry.nrBefore&&old.gf===entry.gf||transition.kind==='reclassement'&&manualNRKind(old)==='reclassement');}catch{return false;}}))
@@ -284,7 +290,7 @@ export async function PATCH(request:Request){try{
   const write=await db.prepare('INSERT INTO agent_decisions (id,agent,kind,target,source,note,created) VALUES (?,?,?,?,?,?,?)'+(transition.kind==='reclassement'?' ON CONFLICT(id) DO NOTHING':''))
    .bind(manual.events[0].id,entry.agentId,'manual_nr',null,'admin-manual-nr',note,created).run();
   if(transition.kind==='reclassement'&&write.meta.changes!==1)fail('Ce reclassement manuel est déjà enregistré. Actualiser le bilan.',409);
-  return Response.json({ok:true,id:manual.events[0].id,from:transition.nrBefore,to:transition.nrAfter,gfFrom:transition.gfBefore,gfTo:transition.gfAfter,nrSteps:transition.nrSteps,movement:transition.kind,reason:manualNRReasons[entry.reason]});
+  return Response.json({ok:true,id:manual.events[0].id,from:transition.nrBefore,to:transition.nrAfter,gfFrom:transition.gfBefore,gfTo:transition.gfAfter,nrSteps:transition.nrSteps,movement:transition.kind,pot:entry.pot,reason:manualNRReasons[entry.reason]});
  }
  if(typeof b.id!=='string'||!b.id.startsWith('csp-'))fail('Relevé invalide.');const {db}=resources();const row=(await imports()).find(r=>r.id===b.id);if(!row||row.detail.kind!=='csp')fail('Relevé introuvable.',404);
  if(b.action==='purge')return Response.json(await purgeDisabledImport('csp',b.id));
@@ -418,5 +424,6 @@ export async function PATCH(request:Request){try{
  if(changed.meta.changes!==1)fail('Le relevé a changé dans une autre fenêtre. Recharger avant de réessayer.',409);
  return Response.json({ok:true,status,validated:chosen.size,recognized:recognizedNow.size,...cspProgress(status,detail)});
 }catch(e){return agentError(e);}}
+
 
 

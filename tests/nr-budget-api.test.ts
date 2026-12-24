@@ -217,7 +217,7 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  // Manual reclassement uses the same standard salary movement as CSP.
  (globalThis as any).__nrBudgetFixture.manualEnabled=true;
  const manualEntry={agentId:'ZX2198',name:'AGENT FICTIF RECLASSEMENT',effective:'2026-03-01',gf:8,nrBefore:120,
-  movement:'reclassement',reason:'reclassement_document_indisponible',comment:'Reclassement fictif confirmé sans bordereau.'};
+  movement:'reclassement',reason:'reclassement_document_indisponible',pot:'ordinary',comment:'Reclassement fictif confirmé ; un autre mouvement relève de l’égalité professionnelle.'};
  const manualRequest={action:'manual-nr',entry:manualEntry,confirmed:true};
  const beforeManual=await (await get('nrReport=1&year=2026')).json();
  assert.equal((await accountingPatch(manualRequest,'viewer')).status,403);
@@ -238,6 +238,17 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  assert.equal(countedManual.kind,'reclassement');
  assert.equal(countedManual.nr,2);
  assert.equal(countedManual.accountingAgency,'Agence fictive D');
+ assert.equal(countedManual.allocationConfirmed,true);
+ assert.equal(countedManual.potCounts.ordinary,2);
+ assert.equal(countedManual.potCounts.ega_pro,0);
+ assert.equal(JSON.parse(manualMovements[0].note).pot,'ordinary');
+ const reassignment={action:'set-nr-allocation',year:2026,rowId:countedManual.id,agentId:manualEntry.agentId,scope:'ulm',agency:'Agence fictive D',relatedAgency:'Agence fictive D',
+  reason:'Correction comptable fictive confirmée.',potCounts:{...countedManual.potCounts,ordinary:0,ega_pro:2},expectedNr:2};
+ assert.equal((await accountingPatch(reassignment)).status,200);
+ const editedManual=await (await get('nrReport=1&year=2026')).json();
+ assert.equal(editedManual.totalAI,beforeManual.totalAI);
+ assert.equal(editedManual.rows.find(r=>r.id===countedManual.id).potCounts.ega_pro,2);
+
  const history=await (await get('manual=1')).json();
  assert.equal(history.entries.find(r=>r.agentId===manualEntry.agentId).movement,'reclassement');
  delete (globalThis as any).__nrBudgetFixture;
@@ -253,3 +264,4 @@ test('budget and current headcount reads bypass the agent result cache',async()=
  }
  assert.equal(computed,4);
 });
+

@@ -38,10 +38,13 @@ const noAgency=(value:string)=>isNRWithoutAgency({agency:value,nr:1});
 export const scopeForPots=(counts:NRPotCounts):NRAllocationScope=>ulmNRCount(counts)>0?'ulm':counts.to_clarify>0?'to_clarify':counts.cedantes>0?'outside_ulm':'to_clarify';
 function singlePot(pot:NRPot,nr:number):NRPotCounts{return {...emptyNRPots(),[pot]:nr};}
 /** Comptabilité indépendante de l'historique : aucune mutation des mouvements CSP. */
-export function applyNRScopes<T extends {rows:NRReportRow[];total:number}>(report:T,overrides:NRScopeOverride[]):T&NRAccountingSummary{
+export function applyNRScopes<T extends {rows:NRReportRow[];total:number}>(report:T,overrides:NRScopeOverride[],initialOverrides:NRScopeOverride[]=[]):T&NRAccountingSummary{
  const byId=new Map(overrides.map(o=>[o.rowId,o]));
+ const initialById=new Map(initialOverrides.map(o=>[o.rowId,o]));
  const rows:AccountedNRRow[]=report.rows.map(r=>{
-  const override=r.nr!==null&&r.nr>0?[r.id,...(r.reconciledRowIds||[])].map(id=>byId.get(id)).find(o=>o?.agentId===r.agentId):undefined;
+  const ids=[r.id,...(r.reconciledRowIds||[])];
+  const override=r.nr!==null&&r.nr>0?(ids.map(id=>byId.get(id)).find(o=>o?.agentId===r.agentId)||
+   ids.map(id=>initialById.get(id)).find(o=>o?.agentId===r.agentId)):undefined;
   const n=r.nr??0;
   const valid=override?.agentId===r.agentId;
   const automaticPot=r.pot==='ordinary'||!r.pot?(noAgency(r.agency)?'to_clarify':'ordinary'):r.pot;
@@ -76,3 +79,4 @@ export function applyNRScopes<T extends {rows:NRReportRow[];total:number}>(repor
  return {...report,rows,potTotals,totalAI:potTotals.ordinary,totalSpecific:specificNRCount(potTotals),totalUlm:ulmNRCount(potTotals),totalOutside:potTotals.cedantes,totalToClarify:potTotals.to_clarify,
    totalRecorded:report.total,cspUlm:sum('csp'),manualUlm:sum('manual')};
 }
+
