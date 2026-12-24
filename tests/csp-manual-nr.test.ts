@@ -176,3 +176,77 @@ test('interleaved same-day agents never displace the provisional arrival from th
  assert.equal(current?.nr,360);
  assert.equal(current?.entryUnit,'2026-09-01');
 });
+
+test('manual reclassement applies exactly +1 GF and +2 NR, keeps the agency and is counted once in AI',async()=>{
+ const {manualNRTransition,manualNRAlreadyRegistered}=await import('../src/lib/csp-manual-nr.ts');
+ const {calculateNRReport}=await import('../src/lib/csp-nr-report.ts');
+ const {applyNRScopes}=await import('../src/lib/nr-allocation.ts');
+ const reclass={name:'AGENT FICTIF RECLASSEMENT',agentId:'ZX2198',effective:'2026-03-01',gf:8,nrBefore:120,
+  movement:'reclassement' as const,reason:'reclassement_document_indisponible' as const,comment:'Reclassement fictif confirmé sans bordereau.',accountingAgency:'AGENCE FICTIVE'};
+ assert.equal(validateManualNR(reclass),true);
+ assert.deepEqual(manualNRTransition(reclass),{kind:'reclassement',gfDelta:1,nrSteps:2,gfBefore:8,gfAfter:9,nrBefore:120,nrAfter:130});
+ const input={...base,records:[{...base.records[0],name:reclass.name,agentId:reclass.agentId,nni:reclass.agentId,gf:8,nr:120,agency:'AGENCE FICTIVE'}]};
+ const document=manualNRImport({...reclass,id:'reclass-fictif-1',actor:'administrateur fictif',created:'2026-03-10T12:00:00Z'});
+ assert.equal(document.events.length,1);
+ assert.equal(document.events[0].kind,'reclassement');
+ assert.match(document.name,/Reclassement manuel/);
+ const outcome=projectCsp(input,[document],'2026-03-01');
+ assert.deepEqual(outcome.issues,[]);
+ const current=outcome.data.records.find(r=>r.source===CSP_SOURCE&&r.agentId===reclass.agentId);
+ assert.equal(current?.gf,9);
+ assert.equal(current?.nr,130);
+ assert.equal(current?.agency,'AGENCE FICTIVE');
+ assert.equal(current?.gfDate,'2026-03-01');
+ assert.equal(current?.nrDate,'2026-03-01');
+ const counted=applyNRScopes(calculateNRReport([{...document,manual:true}],2026),[]);
+ assert.equal(counted.totalAI,2);
+ assert.equal(counted.totalManual,2);
+ assert.equal(counted.rows[0].kind,'reclassement');
+ assert.equal(counted.rows[0].source,'manual');
+ assert.equal(manualNRAlreadyRegistered(reclass,[document]),true);
+ assert.equal(manualNRAlreadyRegistered({...reclass,effective:'2026-04-01'},[document]),false);
+ // Exactly the same approved documentary decision may arrive later.
+ const official:CspImport={id:'rd-fictif-reclassement',name:'RD fictif',date:'2026-04-10',status:'validated',documentType:'rd',events:[{...document.events[0],id:'rd-fictif-1',note:undefined}]};
+ const laterCounted=calculateNRReport([{...document,manual:true},official],2026);
+ assert.equal(laterCounted.total,2);
+ assert.equal(laterCounted.rows.length,1);
+ assert.ok(laterCounted.rows[0].reconciledRowIds?.includes(document.id+':'+document.events[0].id));
+ // With a partial but exact starting pair the RD is equally a duplicate.
+ const partial={...official,events:[{...official.events[0],gfAfter:undefined,nrAfter:undefined}]};
+ assert.equal(calculateNRReport([partial,{...document,manual:true}],2026).total,2);
+ // A different validated date remains a distinct salary event.
+ const next={...official,id:'distinct-rd',date:'2026-05-10',events:[{...official.events[0],id:'distinct',effective:'2026-05-01',gfBefore:9,gfAfter:10,nrBefore:130,nrAfter:140}]};
+ const laterProjection=projectCsp(input,[document,next],'2026-05-01');
+ assert.deepEqual(laterProjection.issues,[]);
+ const latest=laterProjection.data.records.find(r=>r.source===CSP_SOURCE&&r.agentId===reclass.agentId);
+ assert.equal(latest?.gf,10);
+ assert.equal(latest?.nr,140);
+});
+
+test('manual reclassement rejects invalid starting values and never creates an arrival',()=>{
+ const reclass={...entry,movement:'reclassement' as const,reason:'reclassement_regularisation' as const,gf:8,nrBefore:120};
+ assert.equal(validateManualNR(reclass),true);
+ for(const invalid of [{gf:30},{nrBefore:990},{nrBefore:121},{reason:'avancement_choix'},{movement:'unknown'},
+  {arrivalConfirmed:true,arrivalEffective:entry.effective,arrivalAgency:'AGENCE FICTIVE'}]){
+  assert.equal(validateManualNR({...reclass,...invalid}),false,JSON.stringify(invalid));
+ }
+ const input={...base,records:[{...base.records[0],gf:8,nr:125}]};
+ const move=manualNRImport({...reclass,id:'reclass-test-wrong-start',actor:'admin-fictif',created:'2026-11-03T12:00:00Z'});
+ const blocked=projectCsp(input,[move],'2026-11-03');
+ assert.equal(blocked.issues.length,1);
+ assert.match(blocked.issues[0].problem,/NR avant/);
+ const absent=projectCsp({...input,records:[]},[move],'2026-11-03');
+ assert.equal(absent.issues.length,1);
+ assert.match(absent.issues[0].problem,/absent de la photographie/i);
+});
+
+test('a same-day separate manual advancement and reclassement respect the explicit consecutive GF/NR chain',()=>{
+ const input={...base,records:[{...base.records[0],gf:8,nr:120}]};
+ const advance=manualNRImport({...entry,gf:8,nrBefore:120,id:'fict-advance-same-day',actor:'administrateur fictif',created:'2026-10-10T12:00:00Z'});
+ const reclass=manualNRImport({...entry,gf:8,nrBefore:125,movement:'reclassement',reason:'reclassement_regularisation',id:'fict-reclass-same-day',actor:'administrateur fictif',created:'2026-10-09T12:00:00Z'});
+ const result=projectCsp(input,[reclass,advance],'2026-11-03');
+ assert.deepEqual(result.issues,[]);
+ const current=result.data.records.find(r=>r.source===CSP_SOURCE&&r.agentId===entry.agentId);
+ assert.equal(current?.gf,9);
+ assert.equal(current?.nr,135);
+});

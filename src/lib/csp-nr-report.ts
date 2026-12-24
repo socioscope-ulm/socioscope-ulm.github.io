@@ -72,7 +72,7 @@ export const isNRWithoutAgency=(row:Pick<NRReportRow,'agency'|'nr'>):boolean=>
 /** Les pièces ODJ/RD reconnues ne sont jamais réattribuées. */
 export function calculateNRReport(documents:NRReportDocument[],year:number):{year:number;rows:NRReportRow[];totalCsp:number;totalManual:number;total:number;toVerify:number;agents:number}{
  const rows:NRReportRow[]=[];
- const signatures=new Set<string>();
+ const signatures=new Map<string,NRReportRow>();
  // Reconciliation uses immutable, validated source data only.
  // Historical ODJ records can contain the *final* recorded situation
  // (after several simultaneous decisions), rather than the before/after
@@ -310,18 +310,27 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
    if(nr===0)continue;
    const agentId=(e.agentId||'').trim();
    const signature=JSON.stringify([agentId||normalized(e.name),e.kind,e.effective,beforeNR,afterNR,nr,beforeGF,afterGF]);
-   if(signatures.has(signature))continue;
-   signatures.add(signature);
+   const already=signatures.get(signature);
+   if(already){
+    // If a later official document proves the same manual reclassement,
+    // preserve its manual allocation ID, without adding the 2 NR again.
+    if(doc.manual&&e.kind==='reclassement'&&already.source==='csp'){
+     already.reconciledRowIds=[...new Set([...(already.reconciledRowIds||[]),doc.id+':'+e.id])];
+     if(isNRWithoutAgency(already)&&!isNRWithoutAgency({nr,agency:agencyOf(e)}))already.agency=agencyOf(e);
+    }
+    continue;
+   }
    const rdProof=rdProofForOdj.get(doc.id+':'+e.id);
-   rows.push({id:doc.id+':'+e.id,agentId,name:e.name,effective:e.effective,agency:agencyOf(e),kind:e.kind,motif:labels[e.kind],beforeNR,afterNR,beforeGF,afterGF,nr,
+   const reportRow:NRReportRow={id:doc.id+':'+e.id,agentId,name:e.name,effective:e.effective,agency:agencyOf(e),kind:e.kind,motif:labels[e.kind],beforeNR,afterNR,beforeGF,afterGF,nr,
     source:doc.manual?'manual':'csp',documentId:doc.id,document:doc.name,meetingDate:doc.date,
-    supportingDocument:rdProof?.name||odjProofForRd.get(doc.id+':'+e.id),...(rdProof?{reconciledRowIds:[rdProof.rowId]}:{}),justification});
+    supportingDocument:rdProof?.name||odjProofForRd.get(doc.id+':'+e.id),...(rdProof?{reconciledRowIds:[rdProof.rowId]}:{}),justification};
+   rows.push(reportRow);signatures.set(signature,reportRow);
   }
  }
  // A later validated confirmation may only contain the already attained
  // classification. Suppress its incomplete accounting row only if an earlier
  // counted reclassement uniquely proves the same transition and no fields conflict.
- const countedReclass=rows.filter(r=>r.source==='csp'&&r.kind==='reclassement'&&r.agentId&&r.nr===2&&Number.isInteger(r.beforeGF)&&r.afterGF===r.beforeGF!+1&&Number.isInteger(r.beforeNR)&&r.afterNR===r.beforeNR!+10);
+ const countedReclass=rows.filter(r=>(r.source==='csp'||r.source==='manual')&&r.kind==='reclassement'&&r.agentId&&r.nr===2&&Number.isInteger(r.beforeGF)&&r.afterGF===r.beforeGF!+1&&Number.isInteger(r.beforeNR)&&r.afterNR===r.beforeNR!+10);
  const byId=new Map(documents.filter(d=>d.status==='validated'&&!d.manual).flatMap(d=>(d.events||[]).map(e=>[d.id+':'+e.id,e] as const)));
  for(let i=rows.length-1;i>=0;i--){
   const r=rows[i];
@@ -331,6 +340,22 @@ export function calculateNRReport(documents:NRReportDocument[],year:number):{yea
    ([['gfBefore',c.beforeGF],['gfAfter',c.afterGF],['nrBefore',c.beforeNR],['nrAfter',c.afterNR],['nrSteps',2]] as const).every(([key,value])=>e[key]===undefined||e[key]===null||e[key]===value)&&
    (e.recordedAfter?.gf===undefined||e.recordedAfter.gf===c.afterGF)&&(e.recordedAfter?.nr===undefined||e.recordedAfter.nr===c.afterNR));
   if(new Set(matches.map(c=>JSON.stringify([c.beforeGF,c.afterGF,c.beforeNR,c.afterNR]))).size===1)rows.splice(i,1);
+ }
+ // A manual reclassement already supplies the exact transition. A later
+ // official +2 NR row is the same award only when its explicit starting or
+ // ending GF/NR pair agrees and no other available field contradicts it.
+ for(let i=rows.length-1;i>=0;i--){
+  const r=rows[i];if(r.source!=='csp'||r.kind!=='reclassement'||r.nr!==2||!r.agentId)continue;
+  const event=byId.get(r.id);if(!event||event.gfDelta!==1)continue;
+  const matches=rows.filter(m=>m.source==='manual'&&m.kind==='reclassement'&&m.nr===2&&m.agentId===r.agentId&&m.effective===r.effective&&
+   (r.beforeGF!==null&&r.beforeNR!==null&&r.beforeGF===m.beforeGF&&r.beforeNR===m.beforeNR||r.afterGF!==null&&r.afterNR!==null&&r.afterGF===m.afterGF&&r.afterNR===m.afterNR)&&
+   (['beforeGF','afterGF','beforeNR','afterNR'] as const).every(k=>r[k]===null||r[k]===m[k]));
+  if(matches.length!==1)continue;
+  const m=matches[0];
+  m.reconciledRowIds=[...new Set([...(m.reconciledRowIds||[]),r.id,...(r.reconciledRowIds||[])])];
+  m.supportingDocument=r.document;
+  if(isNRWithoutAgency(m)&&!isNRWithoutAgency(r))m.agency=r.agency;
+  rows.splice(i,1);
  }
  // A mutation is not automatically an award: only a validated, explicitly
  // confirmed documentary salary increase can create an accounting row.

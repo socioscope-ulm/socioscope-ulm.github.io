@@ -15,7 +15,7 @@ import {activeCspEvents,cspProgress,preserveApproved,restoreExcludedCsp,setCspCa
 import {agentAuth,agentData,cspIdentityData,agentError} from '../../../lib/agents-store';
 import {resources} from '../../../lib/store';
 import {cspKinds,cspKey,cspNonRetained,cspResolvedEvent,validateCspEvent,deduplicateCsp,validDate,latestAnnual,parisToday,projectCsp,CSP_SOURCE} from '../../../lib/csp';
-import {manualNRImport,validateManualNR,manualNRReasons} from '../../../lib/csp-manual-nr';
+import {manualNRImport,validateManualNR,manualNRReasons,manualNRTransition,manualNRLabel,manualNRAlreadyRegistered,manualNRKind} from '../../../lib/csp-manual-nr';
 import {calculateNRReport,isNRWithoutAgency} from '../../../lib/csp-nr-report';
 import {appendNRAccounting,cleanNRAccountingInput,decodeNRAccountingEntry,nrAccountingId,validateNRAccountingInput} from '../../../lib/nr-accounting';
 import {applyNRScopes,validNRPotCounts,scopeForPots,type NRScopeOverride} from '../../../lib/nr-allocation';
@@ -168,7 +168,7 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
  const manual=rawManual.flatMap(row=>{try{
   const data=JSON.parse(row.note||'{}');if(!validateManualNR(data)||row.agent!==data.agentId)return [];
   const imp=manualNRImport({...data,id:row.id,created:row.created,actor:String(data.actor||'administrateur')});
-  const event=imp.events[0];return [{...event,manual:true,importId:imp.id,meetingDate:imp.date,document:'Avancement administratif manuel · '+manualNRReasons[data.reason]}];
+  const event=imp.events[0];return [{...event,manual:true,importId:imp.id,meetingDate:imp.date,document:manualNRLabel(data)+' administratif manuel · '+manualNRReasons[data.reason]}];
  }catch{return [];}});
  const official=history.filter(r=>r.status==='validated'&&(!meeting||r.id===meeting)).flatMap(r=>activeCspEvents(r.detail).map(e=>({...e,importId:r.id,meetingDate:r.date,document:r.name})));
  const decisions=[...official,...manual].filter(e=>(!kind||e.kind===kind)&&(!agent||e.agentId===agent)&&(!q||(e.name+' '+e.agentId+' '+e.agency).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().includes(q))).sort((a,b)=>b.effective.localeCompare(a.effective)||a.name.localeCompare(b.name,'fr'));
@@ -255,32 +255,36 @@ export async function PATCH(request:Request){try{
  }
  if(b.action==='manual-nr'){
   if(!validateManualNR(b.entry))fail('Renseigner un NNI, un GF, le NR avant, la date d’effet, un motif et une observation de 20 caractères minimum.');
-  if(b.confirmed!==true)fail('Confirmer explicitement cet avancement manuel.');
-  const entry=b.entry,created=new Date().toISOString(),actor=String(request.headers.get('oai-authenticated-user-email')||'administrateur').slice(0,200);
-  if(entry.effective>parisToday()||entry.arrivalConfirmed&&entry.arrivalEffective>parisToday())fail('La date d’effet de l’avancement et la date d’arrivée doivent être passées.');
+  if(b.confirmed!==true)fail('Confirmer explicitement ce mouvement manuel.');
+  const entry=b.entry,transition=manualNRTransition(entry),label=manualNRLabel(entry),created=new Date().toISOString(),actor=String(request.headers.get('oai-authenticated-user-email')||'administrateur').slice(0,200);
+  if(entry.effective>parisToday()||entry.arrivalConfirmed&&entry.arrivalEffective>parisToday())fail('La date d’effet du mouvement et la date d’arrivée doivent être passées.');
   const {data,cspImports}=await agentData(true,undefined,entry.effective,false);
   const names=new Set([...data.records.filter(r=>r.agentId===entry.agentId).map(r=>r.name),...cspImports.flatMap(i=>i.events.filter(e=>e.agentId===entry.agentId).map(e=>e.name))].map(v=>v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toUpperCase()));
   const entered=entry.name.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toUpperCase();
   if(names.size&&!names.has(entered))fail('Le nom indiqué ne correspond pas au NNI dans les sources de référence. Vérifier le rapprochement.');
-  const duplicate=cspImports.some(i=>i.status==='validated'&&i.events.some(e=>e.agentId===entry.agentId&&e.effective===entry.effective&&
-   e.kind==='avancement'&&e.nrBefore===entry.nrBefore&&e.nrAfter===entry.nrBefore+5));
-  if(duplicate)fail('Cet avancement NR existe déjà pour cet agent et cette date.',409);
-  const manual=manualNRImport({...entry,id:crypto.randomUUID(),created,actor});
+  if(manualNRAlreadyRegistered(entry,cspImports))fail(label+' déjà enregistré ou à vérifier pour cet agent et cette date. Aucun doublon ne peut être créé.',409);
+  // Do not trust an agency supplied by the browser; obtain it from the
+  // validated chronological projection, without changing agent assignments.
+  const recordId=transition.kind==='reclassement'?'manual-reclassement:'+entry.agentId+':'+entry.effective:crypto.randomUUID();
+  const manual=manualNRImport({...entry,accountingAgency:undefined,id:recordId,created,actor});
   const projectionDate=entry.arrivalConfirmed?entry.arrivalEffective:entry.effective;
   const trial=projectCsp(data,[...cspImports,manual],projectionDate);
   const trouble=trial.issues.find(i=>manual.events.some(e=>e.id===i.event.id));
-  if(trouble)fail('Avancement non applicable : '+trouble.problem+' Vérifier la situation de départ et les mutations précédentes.',409);
+  if(trouble)fail(label+' non applicable : '+trouble.problem+' Vérifier la situation de départ et les mutations précédentes.',409);
   const projected=snapshot(trial.data,CSP_SOURCE).find(row=>row.agentId===entry.agentId);
-  if(!projected||projected.gf!==entry.gf||projected.nr<entry.nrBefore+5)
+  if(transition.kind==='reclassement'&&(!trial.base||trial.base.date>=entry.effective))fail('Le reclassement est antérieur ou égal à la photographie de référence : vérifier la situation avant/après avant de l’enregistrer.',409);
+  if(!projected||projected.gf!==transition.gfAfter||projected.nr===undefined||projected.nr<transition.nrAfter)
    fail('Impossible de confirmer la chaîne GF/NR. Vérifier les mouvements précédents, notamment une arrivée dans l’unité.',409);
-  const note=JSON.stringify({...entry,actor,manual:true});
+  const accountingAgency=transition.kind==='reclassement'&&!isNRWithoutAgency({agency:projected.agency||'',nr:2})?projected.agency:undefined;
+  const note=JSON.stringify({...entry,accountingAgency,actor,manual:true});
   const {db}=resources();
   const previous=await db.prepare("SELECT id,note FROM agent_decisions WHERE kind='manual_nr' AND agent=?").bind(entry.agentId).all<any>();
-  if(previous.results.some(v=>{try{const old=JSON.parse(v.note||'{}');return old.effective===entry.effective&&old.nrBefore===entry.nrBefore&&old.gf===entry.gf;}catch{return false;}}))
-   fail('Cet avancement manuel est déjà enregistré.',409);
-  await db.prepare('INSERT INTO agent_decisions (id,agent,kind,target,source,note,created) VALUES (?,?,?,?,?,?,?)')
+  if(previous.results.some(v=>{try{const old=JSON.parse(v.note||'{}');return old.effective===entry.effective&&(old.nrBefore===entry.nrBefore&&old.gf===entry.gf||transition.kind==='reclassement'&&manualNRKind(old)==='reclassement');}catch{return false;}}))
+   fail('Ce mouvement manuel est déjà enregistré.',409);
+  const write=await db.prepare('INSERT INTO agent_decisions (id,agent,kind,target,source,note,created) VALUES (?,?,?,?,?,?,?)'+(transition.kind==='reclassement'?' ON CONFLICT(id) DO NOTHING':''))
    .bind(manual.events[0].id,entry.agentId,'manual_nr',null,'admin-manual-nr',note,created).run();
-  return Response.json({ok:true,id:manual.events[0].id,from:entry.nrBefore,to:entry.nrBefore+5,reason:manualNRReasons[entry.reason]});
+  if(transition.kind==='reclassement'&&write.meta.changes!==1)fail('Ce reclassement manuel est déjà enregistré. Actualiser le bilan.',409);
+  return Response.json({ok:true,id:manual.events[0].id,from:transition.nrBefore,to:transition.nrAfter,gfFrom:transition.gfBefore,gfTo:transition.gfAfter,nrSteps:transition.nrSteps,movement:transition.kind,reason:manualNRReasons[entry.reason]});
  }
  if(typeof b.id!=='string'||!b.id.startsWith('csp-'))fail('Relevé invalide.');const {db}=resources();const row=(await imports()).find(r=>r.id===b.id);if(!row||row.detail.kind!=='csp')fail('Relevé introuvable.',404);
  if(b.action==='purge')return Response.json(await purgeDisabledImport('csp',b.id));
