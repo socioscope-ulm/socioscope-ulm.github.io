@@ -80,3 +80,18 @@ test('Excel : le pot Formation est exportable seul avec la part exacte et son to
  assert.equal(allRows(book,name).at(-1)?.[share],2);
  assert.equal(book.Sheets[name].L3.f,'SUM(L2:L2)');
 });
+
+test('Excel : restitution comptable dans AI, sans fausse évolution de classement',()=>{
+ const adjustment:AccountedNRRow={...row('adjustment','AGENT FICTIF RESTITUTION',2,{ordinary:2},true),
+  source:'accounting',kind:'nr-accounting',motif:'Restitution à l’unité cédante',
+  beforeNR:null,afterNR:null,beforeGF:null,afterGF:null,justification:'mouvement comptable',
+  potEvidence:'Mutation / prêt initial : 2025-08-15',meetingDate:'',document:'Restitutions comptables (hors CSP)'};
+ const book=buildNRWorkbook([adjustment],2026,'ordinary'),entry=details(book,'AI')[0];
+ assert.equal(entry[share],2);
+ assert.equal(entry['NR avant'],'');
+ assert.equal(entry['NR après'],'');
+ assert.equal(entry['GF avant'],'');
+ assert.equal(entry['GF après'],'');
+ assert.match(String(entry.Provenance),/sans avancement/);
+ assert.equal(allRows(book,'AI').at(-1)?.[share],2);
+});

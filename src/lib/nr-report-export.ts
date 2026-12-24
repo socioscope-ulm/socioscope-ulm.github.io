@@ -23,7 +23,7 @@ const rowValues=(r:AccountedNRRow,allocated:number|null):Cell[]=>[
  r.effective,r.motif,r.beforeGF??'',r.afterGF??'',r.beforeNR??'',r.afterNR??'',
  allocated??'',r.nr??'',r.allocationConfirmed?'Oui':'Non',
  r.allocationReason,NR_POTS.filter(p=>r.automaticPotCounts[p]>0).map(p=>r.automaticPotCounts[p]+' '+NR_EXPORT_SHEETS[p]).join(' + '),
- r.potEvidence??'',r.source==='manual'?'Administratif':'CSP',r.meetingDate,
+ r.potEvidence??'',r.source==='accounting'?'Comptable hors CSP (sans avancement)':r.source==='manual'?'Administratif':'CSP',r.meetingDate,
  r.supportingDocument?r.document+' / Pièce associée : '+r.supportingDocument:r.document,
  r.justification,r.id
 ];
@@ -55,7 +55,7 @@ export function buildNRWorkbook(rows:AccountedNRRow[],year:number,filter:NRExpor
  const summary=XLSX.utils.aoa_to_sheet([
   ['Bilan de NR ULM',year],['Contingent exporté',selectedLabel],
   ['Comptage : utiliser le total des NR attribués dans chaque onglet (la colonne NR collectés est indicative).'],
-  ['Une situation répartie entre plusieurs contingents figure dans chaque onglet concerné, avec sa part de NR.'],
+  ['Une situation répartie entre plusieurs contingents figure dans chaque onglet concerné, avec sa part de NR. Les restitutions comptables consomment des NR AI sans avancement individuel.'],
   [],
   ['Onglet','Contingent','Situations','NR attribués'],
   ...summaryRows,
