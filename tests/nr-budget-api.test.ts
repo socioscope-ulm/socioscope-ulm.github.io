@@ -57,7 +57,7 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
     {agentId:'fict-c',nni:'fict-c',source:'projected',agency:'Agence B'},
     {id:'fict-old',agentId:'Z00007',nni:'Z00007',name:'AGENT FICTIF C',source:'old-2022',agency:'Agence A',gf:7,nr:110,row:1},
     ...(globalThis.__nrBudgetFixture.manualEnabled?[{id:'fict-manual',agentId:'ZX2198',nni:'ZX2198',name:'AGENT FICTIF RECLASSEMENT',source:'annual',agency:'Agence fictive D',gf:8,nr:120,row:2}]:[]),
-    ...(globalThis.__nrBudgetFixture.cancellationEnabled?[{id:'fict-cancel',agentId:'A12345',nni:'A12345',name:'AGENT FICTIF ANNULATION',source:'annual',agency:'Agence fictive D',gf:8,nr:120,row:3}]:[])
+    ...(globalThis.__nrBudgetFixture.cancellationEnabled?[{id:'fict-cancel',agentId:'A12345',nni:'A12345',name:'AGENT FICTIF ANNULATION',source:'annual',agency:'Agence fictive D',gf:8,nr:120,row:3},{id:'fict-rebase',agentId:'A12346',nni:'A12346',name:'AGENT FICTIF REMPLACEMENT',source:'annual',agency:'Agence fictive D',gf:8,nr:120,row:4}]:[])
    ],events:[],issues:[],updated:''}};}
   `:`
    export function resources(){const objects=globalThis.__nrBudgetFixture.objects;return {db:{async transaction(work){return work(this);},prepare(query){return {args:[],bind(...args){this.args=args;return this;},async run(){const f=globalThis.__nrBudgetFixture;if(query.includes("'nr_accounting'")){
@@ -297,6 +297,29 @@ test('annual NR budget API is admin-only, stores aggregates per year and uses th
  const afterCancelOfficial=await (await get('nrReport=1&year=2026')).json();
  assert.equal(afterCancelOfficial.total,beforeManual.total);
  assert.equal(afterCancelOfficial.rows.some(r=>r.agentId===official.agentId),false);
+ // A later validated relative reclassement (same effective date) is
+ // recalculated only with express opt-in; its original stored PDF row is unchanged.
+ const rebaseAgent={agentId:'A12346',name:'AGENT FICTIF REMPLACEMENT'};
+ const earlierAward={...official,...rebaseAgent,id:'fict-rebase-first',gfBefore:8,gfAfter:8,nrBefore:120,nrAfter:125,nrSteps:1,recordedBefore:{gf:8,nr:120},recordedAfter:{gf:8,nr:125}};
+ const laterAward={...earlierAward,id:'fict-rebase-second',kind:'reclassement',gfDelta:1,gfBefore:8,gfAfter:9,nrBefore:125,nrAfter:135,nrSteps:undefined,recordedBefore:{gf:8,nr:125},recordedAfter:{gf:9,nr:135}};
+ const firstDoc={...officialDoc,id:'csp-fake-rebase-first',detail:JSON.stringify({kind:'csp',documentType:'cr',perEventValidation:true,events:[earlierAward]})};
+ const laterDoc={...officialDoc,id:'csp-fake-rebase-second',date:'2026-06-10',detail:JSON.stringify({kind:'csp',documentType:'cr',perEventValidation:true,events:[laterAward]})};
+ documents.push(firstDoc,laterDoc);
+ const cancelRebase={action:'preview-cancellation',mode:'csp',id:firstDoc.id,eventId:earlierAward.id,reason:'Annulation fictive au profit du reclassement.'};
+ assert.equal((await accountingPatch(cancelRebase)).status,409);
+ const checkedRebase=await accountingPatch({...cancelRebase,allowRebase:true});
+ assert.equal(checkedRebase.status,200,await checkedRebase.clone().text());
+ const checkedImpact=await checkedRebase.json();
+ assert.equal(checkedImpact.impact.before.nr,135);assert.equal(checkedImpact.impact.after.nr,130);
+ assert.equal(checkedImpact.impact.rebases.length,1);assert.equal(checkedImpact.impact.removedNR,1);
+ assert.equal((await accountingPatch({...cancelRebase,action:'cancel-decision',confirmed:true,token:checkedImpact.token})).status,409);
+ assert.equal((await accountingPatch({...cancelRebase,allowRebase:true,action:'cancel-decision',confirmed:true,token:checkedImpact.token})).status,200);
+ const newReport=await (await get('nrReport=1&year=2026')).json();
+ assert.equal(newReport.rows.filter(r=>r.agentId===rebaseAgent.agentId).reduce((n,r)=>n+(r.nr||0),0),2);
+ const rebased=await (await get('id='+laterDoc.id)).json();
+ assert.equal(rebased.events[0].nrBefore,120);assert.equal(rebased.events[0].nrAfter,130);
+ assert.equal(rebased.events[0].cancellationRebase.nrAfter,135);
+ assert.equal(JSON.parse(documents.find(d=>d.id===laterDoc.id).detail).events[0].nrAfter,135);
  delete (globalThis as any).__nrBudgetFixture;
 });
 

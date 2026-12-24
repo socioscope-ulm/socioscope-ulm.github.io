@@ -7,7 +7,7 @@ export function cspProgress(status:string,detail:{events?:CspEvent[];perEventVal
 }
 // Identity provenance may be refreshed by a preview; the saved approval stays
 // authoritative. NNI, salary facts, dates and manual confirmations remain protected.
-const business=(e:CspEvent)=>JSON.stringify(Object.entries(e).filter(([k,v])=>v!==undefined&&!['approved','approvedAt','recordedBefore','recordedAfter','acknowledgedByRD','acknowledgedByDocument','nonRetainedByRD','identityMethod','identitySource','identityDate'].includes(k)).sort(([a],[b])=>a.localeCompare(b)));
+const business=(e:CspEvent)=>JSON.stringify(Object.entries(e).filter(([k,v])=>v!==undefined&&!['approved','approvedAt','recordedBefore','recordedAfter','acknowledgedByRD','acknowledgedByDocument','nonRetainedByRD','identityMethod','identitySource','identityDate','cancellationRebase','cancellation'].includes(k)).sort(([a],[b])=>a.localeCompare(b)));
 export function preserveApproved(incoming:CspEvent[],saved:CspEvent[],enabled:boolean,original:CspEvent[]=[]):CspEvent[]{
  const cancelled=new Map(saved.filter(e=>e.cancellation).map(e=>[e.id,e]));
  if([...cancelled.keys()].some(id=>!incoming.some(e=>e.id===id)))throw Object.assign(Error('Une décision annulée doit rester dans son historique.'),{status:409});

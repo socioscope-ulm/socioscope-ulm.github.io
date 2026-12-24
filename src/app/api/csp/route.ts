@@ -74,7 +74,7 @@ const documents=(rows:any[])=>rows.map(r=>({id:r.id,name:r.name,date:r.date,stat
 function input(body:any){
  if(!body||!validDate(body.date)||!Array.isArray(body.events)||!body.events.length||body.events.length>3000||!body.events.every(validateCspEvent)||new Set(body.events.map((e:any)=>e.id)).size!==body.events.length)fail('Date ou décisions invalides. Corriger les dates et les valeurs avant l’enregistrement.');
  if(body.events.filter((e:any)=>e.selected).length===0)fail('Sélectionner au moins une décision.');
- return deduplicateCsp((body.events as CspEvent[]).map(({cancellation,...event})=>event));
+ return deduplicateCsp((body.events as CspEvent[]).map(({cancellation,cancellationRebase,...event})=>event));
 }
 
 function restrictMixedCsp(events:CspEvent[],data:Awaited<ReturnType<typeof cspIdentityData>>,reports:any[]){
@@ -191,7 +191,7 @@ export async function GET(request:Request){if(new URL(request.url).searchParams.
   await agentAuth(request,true);
   const entries=(await resources().db.prepare("SELECT id,agent,created,note FROM agent_decisions WHERE kind='manual_nr' ORDER BY created DESC LIMIT 200").all<any>()).results;
   const cancellations=await readCancellations();
-  return Response.json({reasons:manualNRReasons,entries:entries.flatMap(row=>{const parsed=manualDocument(row,cancellations);return parsed?[{...parsed.record,cancellation:parsed.doc.events[0].cancellation}]:[];})});
+  return Response.json({reasons:manualNRReasons,entries:entries.flatMap(row=>{const parsed=manualDocument(row,cancellations);return parsed?[{...parsed.record,cancellation:parsed.doc.events[0].cancellation,cancellationRebase:parsed.doc.events[0].cancellationRebase}]:[];})});
  }
  if(id){await agentAuth(request,true);const rows=await imports();const row=rows.find(r=>r.id===id);if(!row)fail('Relevé introuvable.',404);return Response.json({meta:metadata(row),events:row.detail.events||[]});}
  const cancellations=await readCancellations();
@@ -306,8 +306,8 @@ export async function PATCH(request:Request){try{
   if(b.mode==='manual'&&b.eventId!==b.id)fail('Choisir uniquement le mouvement manuel enregistré.');
   const id='csp-cancellation:'+await cancellationHash([target.mode,target.documentId,target.eventId]);
   const actor=String(request.headers.get('oai-authenticated-user-email')||'administrateur').slice(0,200);
-  const plan=planCspCancellation(data,projectionDocs,reportDocs,target,b.reason.trim(),actor,new Date().toISOString(),id,today);
-  const token=await cancellationHash([state.version,target,b.reason.trim(),plan.impact,plan.entry.refs]);
+  const plan=planCspCancellation(data,projectionDocs,reportDocs,target,b.reason.trim(),actor,new Date().toISOString(),id,today,b.allowRebase===true);
+  const token=await cancellationHash([state.version,target,b.reason.trim(),b.allowRebase===true,plan.impact,plan.entry.refs,plan.entry.rebases]);
   if(b.action==='preview-cancellation')return Response.json({impact:plan.impact,token},{headers:{'Cache-Control':'no-store'}});
   if(b.confirmed!==true||b.token!==token)fail('La situation a changé ou l’annulation n’a pas été vérifiée. Vérifier de nouveau avant de confirmer.',409);
   await db.transaction(async tx=>{
